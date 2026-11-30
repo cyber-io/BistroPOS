@@ -56,13 +56,13 @@ export default function LoginPage() {
             <Cloud className="w-8 h-8 text-[#4778f5]" strokeWidth={1.8} />
             <span>Bistro<span className="text-[#4778f5]">POS</span></span>
           </div>
-          <Link
+          {/* <Link
             to="/login"
             className="text-xs text-slate-500 hover:text-[#4778f5] font-medium transition-colors flex items-center gap-1"
           >
             <span>Customer Login</span>
             <span>&rarr;</span>
-          </Link>
+          </Link> */}
         </header>
 
         <div className="flex-1 flex items-center justify-center px-6 py-10 sm:px-12">
@@ -70,7 +70,7 @@ export default function LoginPage() {
             <span className="w-12 h-12 rounded-2xl border border-[#e4eaf6] bg-[#f4f7ff] text-[#4778f5] inline-flex items-center justify-center mb-7">
               <LockKeyhole className="w-6 h-6" />
             </span>
-            <p className="text-[11px] font-semibold tracking-[0.18em] uppercase text-[#4778f5] mb-3">Restaurant Workspace</p>
+            {/* <p className="text-[11px] font-semibold tracking-[0.18em] uppercase text-[#4778f5] mb-3">Restaurant Workspace</p> */}
             <h1 className="text-[30px] font-semibold tracking-[-0.04em] leading-tight mb-2">Sign in</h1>
             {/* <p className="text-[13px] leading-relaxed text-[#8690a2] mb-8">Sign in with your administrator or staff credentials to access the workspace.</p> */}
 
@@ -158,7 +158,7 @@ export default function LoginPage() {
       <aside className="hidden lg:flex flex-1 items-center justify-center px-14 py-16 overflow-hidden relative bg-[#f4f7fd]">
         <div className="w-full max-w-lg relative">
           <div className="flex gap-2 items-center mb-4 text-[#4778f5] text-[11px] font-semibold">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#4778f5]" /> Made for a smooth service
+            {/* <span className="h-1.5 w-1.5 rounded-full bg-[#4778f5]" /> Made for a smooth service */}
           </div>
           <h2 className="text-[36px] font-semibold tracking-[-0.05em] leading-[1.15] max-w-sm mb-4">
             Your restaurant.<br />Perfectly in sync.

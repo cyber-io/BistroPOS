@@ -417,11 +417,16 @@ export default function QrDineInPage() {
           if (list.length > 0) {
             setTable(prev => prev ? { ...prev, status: 'OCCUPIED' } : prev);
             list.forEach(ord => saveOrderToLocalHistory(ord, restaurant?.name, table?.tableNumber));
+          } else {
+            // No active orders in this session -> Table is fresh / reset!
+            updateActiveOrder(null);
+            setBillRequested(false);
           }
           const current = activeOrderRef.current;
           if (current) {
             const updated = list.find(o => o.orderId === current.orderId);
             if (updated) updateActiveOrder(updated);
+            else if (list.length === 0) updateActiveOrder(null);
           } else {
             const pending = list.find(o =>
               o.status !== 'CANCELLED' &&
@@ -437,7 +442,15 @@ export default function QrDineInPage() {
     };
 
     const unsub = subscribeRealtimeEvents((type, payload) => {
-      if (type === 'ORDER_STATUS_CHANGED' || type === 'NEW_ORDER' || type === 'TABLE_ORDER_READY' || type === 'TABLE_STATUS_UPDATED') {
+      if (type === 'TABLE_PAYMENT_COMPLETED') {
+        try { soundEffects.playSuccess?.(); } catch {}
+        addToast('Bill paid and confirmed! Thank you for dining with us.', 'success');
+        setBillRequested(false);
+        try { localStorage.removeItem(`bistro_table_guest_${table.tableId}`); } catch {}
+        syncTableSession();
+      }
+
+      if (type === 'ORDER_STATUS_CHANGED' || type === 'NEW_ORDER' || type === 'TABLE_ORDER_READY' || type === 'TABLE_STATUS_UPDATED' || type === 'HELP_REQUEST_RESOLVED') {
         syncTableSession();
       }
 

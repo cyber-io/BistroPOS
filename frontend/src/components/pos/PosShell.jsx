@@ -342,7 +342,7 @@ export default function PosShell({ children, alertCount = 0, onAlerts, menuDots 
         <div className="pos-statusbar-left" aria-hidden="true" />
         <div className="pos-statusbar-center">
           <span>
-            <span className="pos-live-dot" /> {currentRestaurant?.name || 'BistroPOS'} · POS Workspace
+            <span className="pos-live-dot" /> {currentRestaurant?.name || 'BistroPOS'}
           </span>
         </div>
         <div className="pos-statusbar-right">

@@ -184,7 +184,7 @@ function OrderCard({ order, onDetails, onPay, paid = false }) {
         </button>
         {!['CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(order?.status) && (
           <button className={`pos-button small ${paid ? '' : 'primary'}`} disabled={paid} onClick={() => onPay(order)}>
-            {paid ? <><Check size={12} /> Paid</> : 'Pay bill'}
+            {paid ? <><Check size={12} /> Paid</> : (order?.tableNumber || order?.tableId ? 'Pay table bill' : 'Pay bill')}
           </button>
         )}
       </div>
@@ -803,6 +803,8 @@ export default function PosWorkspace() {
         addToast(`New booking: ${payload?.bookingId || ''} (${payload?.customerName || 'Guest'}, ${tableTitle(payload)})`, 'info');
       } else if (type === 'TABLE_STATUS_UPDATED' && payload?.status === 'RESERVED') {
         addToast(`${tableTitle(payload?.table || payload)} is now RESERVED for ${payload?.customerName || 'guest'} (10m before arrival)`, 'warning');
+      } else if (type === 'TABLE_PAYMENT_COMPLETED') {
+        addToast(`Table ${payload?.tableNumber ? 'A' + payload.tableNumber : ''} bill payment confirmed!`, 'success');
       }
       load(true);
     });
@@ -899,7 +901,43 @@ export default function PosWorkspace() {
 
   const close = () => { setDialog(null); setSelected(null); setReservationEdit(null); };
   const openOrder = order => { setSelected(order); setDialog('order'); };
-  const pay = order => { setSelected(order); setDialog('payment'); };
+  const pay = order => {
+    if (!order) return;
+    if (order.type === 'TABLE_SESSION') {
+      setSelected(order);
+      setDialog('payment');
+      return;
+    }
+    // If order belongs to a table, bundle ALL non-cancelled orders of that table into a unified TABLE_SESSION
+    if (order.tableId || order.tableNumber) {
+      const tblOrders = data.orders.filter(o =>
+        (o.tableId === order.tableId || (order.tableNumber && o.tableNumber === order.tableNumber)) &&
+        !['CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(o.status)
+      );
+      const tbl = data.tables?.find(t => t.tableId === order.tableId || t.tableNumber === order.tableNumber);
+      const unpaidOrders = tblOrders.filter(o => !paidIds.has(o.orderId));
+      const targetOrders = unpaidOrders.length > 0 ? unpaidOrders : tblOrders;
+      const sessionObj = {
+        type: 'TABLE_SESSION',
+        sessionId: `SES-T${order.tableNumber || tbl?.tableNumber || '1'}`,
+        tableId: order.tableId || tbl?.tableId,
+        tableNumber: order.tableNumber || tbl?.tableNumber,
+        tableName: tbl ? tableTitle(tbl) : `Table ${order.tableNumber}`,
+        customerName: tbl?.currentCustomerName || order.customerName || tblOrders[0]?.customerName,
+        customerPhone: tblOrders[0]?.customerPhone,
+        orders: targetOrders,
+        items: targetOrders.flatMap(o => o.items || []),
+        subtotal: targetOrders.reduce((s, o) => s + Number(o.subtotal || 0), 0),
+        tax: targetOrders.reduce((s, o) => s + Number(o.tax || 0), 0),
+        total: targetOrders.reduce((s, o) => s + Number(o.total || 0), 0),
+      };
+      setSelected(sessionObj);
+      setDialog('payment');
+      return;
+    }
+    setSelected(order);
+    setDialog('payment');
+  };
   const newOrder = table => { setSelected(table?.tableId ? table : null); setDialog('new-order'); };
   const handleAddItems = session => {
     newOrder(session.tableInfo || { tableId: session.tableId, tableNumber: session.tableNumber });
@@ -1131,7 +1169,7 @@ export default function PosWorkspace() {
             <div className="pos-heading">
               <div>
                 <h1>Good {now.getHours() < 12 ? 'morning' : now.getHours() < 17 ? 'afternoon' : 'evening'}, {currentUser?.name?.split(' ')[0]} <span style={{ fontSize: 19 }}>☀</span></h1>
-                <p>Everything you need for a smooth service, all in one place.</p>
+              
               </div>
               <div className="pos-heading-actions">
                 <div className="pos-clock">
@@ -4434,7 +4472,8 @@ function PaymentDialog({ order, restaurant, onClose, onPaid }) {
         });
       }
       if (order?.tableId) {
-        try { await api.updateTableStatus(order.tableId, 'CLEANING'); } catch { }
+        try { await api.updateTableStatus(order.tableId, 'WAITING_FOR_CLEANING'); } catch { }
+        try { await api.closeTableSession(order.tableId); } catch { }
       }
       setPaidMethod(method);
       setPaid(true);
@@ -4732,11 +4771,11 @@ function TableDialog({ restaurant, table, orders, reservations, onClose, busy, r
             <Check size={14} /> Mark table available
           </button>
         )}
-        {orders.length > 1 && orders.some(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED') && (
+        {orders.some(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED') && (
           <div style={{ margin: '8px 0 12px', padding: '10px 12px', background: 'var(--p-blue-soft)', border: '1px solid var(--p-border)', borderRadius: 7, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div>
-              <strong style={{ fontSize: 11, color: 'var(--p-blue)' }}>Running Session Total: {money(orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').reduce((s, o) => s + Number(o.total || 0), 0))}</strong>
-              <small style={{ display: 'block', fontSize: 9, color: 'var(--p-muted)' }}>{orders.filter(o => !paidIds?.has(o.orderId)).length} unpaid orders on this table</small>
+              <strong style={{ fontSize: 11, color: 'var(--p-blue)' }}>Running Table Total: {money(orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').reduce((s, o) => s + Number(o.total || 0), 0))}</strong>
+              <small style={{ display: 'block', fontSize: 9, color: 'var(--p-muted)' }}>{orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').length} unpaid {orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').length === 1 ? 'order' : 'orders'} on this table</small>
             </div>
             <button
               className="pos-button small primary"
@@ -4747,6 +4786,7 @@ function TableDialog({ restaurant, table, orders, reservations, onClose, busy, r
                 tableNumber: table.tableNumber,
                 tableName: tableTitle(table),
                 customerName: table.currentCustomerName || orders[0]?.customerName,
+                customerPhone: orders[0]?.customerPhone,
                 orders: orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED'),
                 items: orders.flatMap(o => o.items || []),
                 subtotal: orders.reduce((s, o) => s + Number(o.subtotal || 0), 0),
@@ -4768,11 +4808,6 @@ function TableDialog({ restaurant, table, orders, reservations, onClose, busy, r
                   <small>{label(o.status)} · {o.items.length} items {isPaid ? '· Paid' : '· Payment pending'}</small>
                 </div>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  {!isPaid && o.status !== 'CANCELLED' && onPay && (
-                    <button className="pos-button small primary" onClick={() => onPay(o)}>
-                      Pay bill
-                    </button>
-                  )}
                   <button className="pos-button small" onClick={() => onOrder(o)}>
                     {money(o.total)} <ArrowUpRight size={11} />
                   </button>

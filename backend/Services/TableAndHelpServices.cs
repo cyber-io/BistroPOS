@@ -780,6 +780,134 @@ public class HelpRequestService : IHelpRequestService
         req.Status = "RESOLVED";
         req.ResolvedAt = DateTime.UtcNow;
 
+        var isBillRequest = string.Equals(req.RequestType, "BILL", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(req.Message) && req.Message.Contains("bill", StringComparison.OrdinalIgnoreCase));
+
+        if (isBillRequest && req.Table != null)
+        {
+            var tableOrders = await _db.Orders
+                .Where(o => o.TableId == req.Table.TableId && o.Status != OrderStatuses.Cancelled && o.Status != OrderStatuses.ConfirmationTimeout)
+                .ToListAsync();
+
+            if (tableOrders.Any())
+            {
+                var ordIds = tableOrders.Select(o => o.OrderId).ToList();
+                var existingPayments = await _db.Payments
+                    .Where(p => p.OrderId.HasValue && ordIds.Contains(p.OrderId.Value) && p.Status == PaymentStatuses.Paid)
+                    .ToListAsync();
+                var paidSums = existingPayments.GroupBy(p => p.OrderId!.Value).ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+
+                foreach (var ord in tableOrders)
+                {
+                    var paid = paidSums.TryGetValue(ord.OrderId, out var pAmt) ? pAmt : 0m;
+                    var remaining = Math.Round(Math.Max(0, ord.Total - paid), 2);
+                    if (remaining > 0.01m)
+                    {
+                        var payment = new Payment
+                        {
+                            RestaurantId = ord.RestaurantId,
+                            OrderId = ord.OrderId,
+                            Amount = remaining,
+                            TipAmount = 0,
+                            SplitCount = 1,
+                            SplitType = "FULL",
+                            Method = "CASH",
+                            Status = PaymentStatuses.Paid,
+                            TransactionId = "TXN-WAITER-" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant(),
+                            CreatedAt = DateTime.UtcNow,
+                            UpdatedAt = DateTime.UtcNow
+                        };
+                        _db.Payments.Add(payment);
+                    }
+                }
+            }
+
+            // Close active dining session
+            var activeSession = await _db.DiningSessions
+                .Where(s => s.TableId == req.Table.TableId && s.Status == "ACTIVE")
+                .FirstOrDefaultAsync();
+            if (activeSession != null)
+            {
+                activeSession.Status = "CLOSED";
+                activeSession.ClosedAt = DateTime.UtcNow;
+            }
+
+            // Move table to WAITING_FOR_CLEANING
+            req.Table.Status = TableStatuses.WaitingForCleaning;
+            req.Table.CurrentCustomerName = null;
+            req.Table.AssignedWaiterId = null;
+            req.Table.UpdatedAt = DateTime.UtcNow;
+
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var activeRes = await _db.Reservations
+                .Where(r => r.TableId == req.Table.TableId && r.ReservationDate == today && (r.Status == ReservationStatuses.Seated || r.Status == ReservationStatuses.Arrived))
+                .ToListAsync();
+            foreach (var r in activeRes)
+            {
+                r.Status = ReservationStatuses.Completed;
+                r.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await _db.SaveChangesAsync();
+
+            // Realtime notifications for Bill Payment Settled
+            await _notifications.NotifyTableAsync(
+                req.RestaurantId,
+                req.Table.TableId,
+                "TABLE_PAYMENT_COMPLETED",
+                "Bill Paid & Confirmed",
+                $"Payment for Table A{req.Table.TableNumber} has been received and confirmed by staff.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status, IsPaid = true }
+            );
+
+            await _notifications.NotifyTableAsync(
+                req.RestaurantId,
+                req.Table.TableId,
+                "TABLE_STATUS_UPDATED",
+                "Table Status Updated",
+                $"Table status changed to {req.Table.Status}",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Receptionist,
+                "TABLE_PAYMENT_COMPLETED",
+                $"Payment Confirmed: Table A{req.Table.TableNumber}",
+                $"Waiter marked bill resolved and received payment for Table A{req.Table.TableNumber}.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Receptionist,
+                "TABLE_STATUS_CHANGED",
+                $"Table A{req.Table.TableNumber} waiting for cleaning",
+                $"Table A{req.Table.TableNumber} bill was paid and is now waiting for cleaning.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Waiter,
+                "TABLE_STATUS_CHANGED",
+                $"Table A{req.Table.TableNumber} waiting for cleaning",
+                $"Table A{req.Table.TableNumber} bill was paid and is now waiting for cleaning.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Waiter,
+                "HELP_REQUEST_RESOLVED",
+                "Bill request resolved",
+                $"Bill request for Table A{req.Table.TableNumber} resolved and paid.",
+                new { RequestId = req.RequestId, TableId = req.Table.TableId }
+            );
+
+            return true;
+        }
+
         if (req.Table != null && (req.Table.Status == TableStatuses.Cleaning || req.Table.Status == TableStatuses.WaitingForCleaning))
         {
             req.Table.Status = TableStatuses.Available;

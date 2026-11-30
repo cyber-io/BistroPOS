@@ -1797,17 +1797,25 @@ export default function ReceptionistDashboard() {
                       <span className="text-xs font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">Occupied</span>
                     </div>
 
-                    <div className="text-xs text-slate-600 space-y-1 bg-white p-2.5 rounded-xl border border-slate-200">
-                      <p>Guest: <strong>{tbl.currentCustomerName || 'Walk-in'}</strong></p>
-                      <p>Current Tab: <strong>₹{tbl.currentOrderTotal ? tbl.currentOrderTotal.toFixed(2) : '785.40'}</strong></p>
-                    </div>
+                    {(() => {
+                      const tblOrders = orders.filter(o => (o.tableId === tbl.tableId || o.tableNumber === tbl.tableNumber) && o.status !== 'CANCELLED');
+                      const tblUnpaidTotal = tblOrders.filter(o => o.paymentStatus !== 'PAID').reduce((sum, o) => sum + (o.total || 0), 0);
+                      return (
+                        <>
+                          <div className="text-xs text-slate-600 space-y-1 bg-white p-2.5 rounded-xl border border-slate-200">
+                            <p>Guest: <strong>{tbl.currentCustomerName || tblOrders[0]?.customerName || 'Walk-in'}</strong></p>
+                            <p>Current Tab: <strong>₹{tblUnpaidTotal.toFixed(2)}</strong> {tblOrders.length > 0 && <span className="text-[10px] text-slate-400">({tblOrders.length} {tblOrders.length === 1 ? 'ticket' : 'tickets'})</span>}</p>
+                          </div>
 
-                    <button
-                      onClick={() => handleProcessCheckout(tbl)}
-                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
-                    >
-                      Collect Payment & Checkout
-                    </button>
+                          <button
+                            onClick={() => handleProcessCheckout(tbl)}
+                            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
+                          >
+                            Collect Full Table Payment & Checkout
+                          </button>
+                        </>
+                      );
+                    })()}
                   </div>
                 ))}
               </div>
