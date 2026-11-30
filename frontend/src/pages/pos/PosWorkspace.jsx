@@ -144,13 +144,16 @@ function Totals({ order }) { return <div className="pos-detail-totals"><div><spa
 
 function OrderCard({ order, onDetails, onPay, paid = false }) {
   const items = order?.items || [];
+  const isMultiOrder = order?.orders && order.orders.length > 1;
+  const isDineIn = order?.tableNumber || order?.tableId;
+
   return (
     <article className="pos-order-card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="pos-order-card-top">
         <div style={{ width: '100%' }}>
           <div className="pos-order-number">
-            <span>{order?.orderNumber}</span>
-            <span>{time(order?.createdAt)}</span>
+            <span>{order?.orderNumber || order?.sessionId || (isDineIn ? `Table ${order.tableNumber}` : 'Order')}</span>
+            <span>{time(order?.createdAt || order?.startedAt)}</span>
           </div>
           <div className="pos-order-title">
             <span className="pos-table-chip">
@@ -158,7 +161,9 @@ function OrderCard({ order, onDetails, onPay, paid = false }) {
             </span>
             <div>
               <strong>{order?.customerName || (order?.tableNumber ? tableTitle(order) : 'Guest')}</strong>
-              <small>{SOURCES[order?.source] || 'Order'} · {items.reduce((n, i) => n + (Number(i.quantity) || 0), 0)} items</small>
+              <small>
+                {SOURCES[order?.source] || (isDineIn ? 'Dine in' : 'Order')} · {items.reduce((n, i) => n + (Number(i.quantity) || 0), 0)} items {isMultiOrder ? `(${order.orders.length} tickets)` : ''}
+              </small>
             </div>
             <span style={{ marginLeft: 'auto' }}><Badge status={order?.status} /></span>
           </div>
@@ -169,14 +174,14 @@ function OrderCard({ order, onDetails, onPay, paid = false }) {
           <div key={idx}>
             <span>{i.quantity}×</span>
             <span style={{ flex: 1 }}>{i.name || i.itemName || 'Item'}</span>
-            <span>{money(i.lineTotal)}</span>
+            <span>{money(i.lineTotal || (Number(i.price || 0) * Number(i.quantity || 1)))}</span>
           </div>
         ))}
         {items.length > 3 && <div><span>+{items.length - 3} more items</span></div>}
       </div>
       <div className="pos-order-total" style={{ marginTop: 'auto' }}>
         <span>Total</span>
-        <strong>{money(order?.total)}</strong>
+        <strong>{money(order?.grandTotal || order?.total)}</strong>
       </div>
       <div className="pos-order-card-actions">
         <button className="pos-button small" onClick={() => onDetails(order)}>
@@ -184,7 +189,7 @@ function OrderCard({ order, onDetails, onPay, paid = false }) {
         </button>
         {!['CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(order?.status) && (
           <button className={`pos-button small ${paid ? '' : 'primary'}`} disabled={paid} onClick={() => onPay(order)}>
-            {paid ? <><Check size={12} /> Paid</> : (order?.tableNumber || order?.tableId ? 'Pay table bill' : 'Pay bill')}
+            {paid ? <><Check size={12} /> Paid</> : (isDineIn ? 'Pay table bill' : 'Pay bill')}
           </button>
         )}
       </div>
@@ -310,9 +315,13 @@ function createSessionObj(type, orders, tableInfo, paidIds) {
   const newItems = items.filter(i => !['DELIVERED', 'PICKED_UP', 'CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(i.itemStatus || i.orderStatus));
   const deliveredItems = items.filter(i => ['DELIVERED', 'PICKED_UP'].includes(i.itemStatus || i.orderStatus));
 
+  const total = Math.round(grandTotal * 100) / 100;
+  const balanceDue = Math.max(0, Math.round((grandTotal - paidAmount) * 100) / 100);
+
   return {
     type,
     sessionId,
+    id: sessionId,
     tableId: tableInfo?.tableId || firstOrder?.tableId,
     tableNumber,
     tableName: tableTitleText,
@@ -321,6 +330,11 @@ function createSessionObj(type, orders, tableInfo, paidIds) {
     customerPhone,
     startedAt: firstOrder?.createdAt,
     latestAt: lastOrder?.createdAt,
+    createdAt: firstOrder?.createdAt,
+    orderNumber: isDineIn
+      ? (orders.length > 1 ? `${tableTitleText} (${orders.length} tickets)` : (firstOrder?.orderNumber || tableTitleText))
+      : (firstOrder?.orderNumber || sessionId),
+    orderId: firstOrder?.orderId,
     source: firstOrder?.source || 'DINE_IN_QR',
     orders,
     newOrders,
@@ -333,9 +347,10 @@ function createSessionObj(type, orders, tableInfo, paidIds) {
     tax: Math.round(tax * 100) / 100,
     discount: Math.round(discount * 100) / 100,
     deliveryFee: Math.round(deliveryFee * 100) / 100,
-    grandTotal: Math.round(grandTotal * 100) / 100,
+    grandTotal: total,
+    total,
     paidAmount: Math.round(paidAmount * 100) / 100,
-    balanceDue: Math.max(0, Math.round((grandTotal - paidAmount) * 100) / 100),
+    balanceDue,
     isPaid,
     isCancelled,
     isClosed,
@@ -412,29 +427,34 @@ function groupOrdersIntoSessions(orders, tables, paidIds, orderDate, payments = 
       // Check if this order marks a new dining session / different customer on this table:
       let isNewSession = false;
 
-      // 1. Different explicit customer names (e.g. Rahul vs Priya)
-      if (prevCust && currCust && prevCust !== 'guest' && currCust !== 'guest' && prevCust !== currCust) {
-        isNewSession = true;
-      }
-      // 2. Different explicit phone numbers
-      else if (prevPhone && currPhone && prevPhone !== currPhone) {
-        isNewSession = true;
-      }
-      // 3. Previous order was paid before this order was placed
-      else if (prevPaymentTime && currTime > prevPaymentTime) {
-        isNewSession = true;
-      }
-      // 4. One order is paid and the next is unpaid (past vs active)
-      else if (isPrevPaid && !isCurrPaid) {
-        isNewSession = true;
-      }
-      // 5. Both orders are paid, but placed with a significant gap (> 45 min)
-      else if (isPrevPaid && isCurrPaid && timeDiffMinutes > 45) {
-        isNewSession = true;
-      }
-      // 6. Large gap between orders (> 90 min)
-      else if (timeDiffMinutes > 90) {
-        isNewSession = true;
+      // CRITICAL: Until the customer pays the bill, all orders for the same table belong to ONE running table bill!
+      if (!isPrevPaid && !isCurrPaid) {
+        isNewSession = false;
+      } else {
+        // 1. Different explicit customer names (e.g. Rahul vs Priya)
+        if (prevCust && currCust && prevCust !== 'guest' && currCust !== 'guest' && prevCust !== currCust) {
+          isNewSession = true;
+        }
+        // 2. Different explicit phone numbers
+        else if (prevPhone && currPhone && prevPhone !== currPhone) {
+          isNewSession = true;
+        }
+        // 3. Previous order was paid before this order was placed
+        else if (prevPaymentTime && currTime > prevPaymentTime) {
+          isNewSession = true;
+        }
+        // 4. One order is paid and the next is unpaid (past vs active)
+        else if (isPrevPaid && !isCurrPaid) {
+          isNewSession = true;
+        }
+        // 5. Both orders are paid, but placed with a significant gap (> 45 min)
+        else if (isPrevPaid && isCurrPaid && timeDiffMinutes > 45) {
+          isNewSession = true;
+        }
+        // 6. Large gap between orders (> 90 min)
+        else if (timeDiffMinutes > 90) {
+          isNewSession = true;
+        }
       }
 
       if (isNewSession) {
@@ -884,6 +904,18 @@ export default function PosWorkspace() {
   const dashboardPrep = dashboardActive.filter(o => !['READY', 'READY_FOR_PICKUP', 'PENDING_CONFIRMATION'].includes(o.status));
   const dashboardReady = dashboardActive.filter(o => ['READY', 'READY_FOR_PICKUP'].includes(o.status));
 
+  const dashboardSessions = useMemo(() => {
+    return groupOrdersIntoSessions(dashboardOrders, data.tables, paidIds, dashboardDate, data.payments);
+  }, [dashboardOrders, data.tables, paidIds, dashboardDate, data.payments]);
+
+  const dashboardActiveSessions = useMemo(() => {
+    return dashboardSessions.filter(s => !s.isPaid && !s.isCancelled && !s.isClosed && (s.hasNewItems || s.hasPreparingItems || s.hasReadyItems || !s.hasDeliveredItems));
+  }, [dashboardSessions]);
+
+  const dashboardUnpaidSessions = useMemo(() => {
+    return dashboardSessions.filter(s => !s.isCancelled && !s.isPaid && s.balanceDue > 0);
+  }, [dashboardSessions]);
+
   const run = async (fn, success) => {
     setBusy(true);
     try {
@@ -1194,7 +1226,7 @@ export default function PosWorkspace() {
                     <div className="pos-metrics">
                       {[
                         [dashboardDate === today() ? "Today's earnings" : dashboardDate === yesterday() ? "Yesterday's earnings" : dashboardDate ? `Earnings (${shortDate(dashboardDate)})` : "All-time earnings", money(earning), CreditCard, dashboardDate === today() ? "Recorded payments today" : dashboardDate ? `Recorded on ${shortDate(dashboardDate)}` : "All recorded payments"],
-                        ['In progress', dashboardPrep.length, Timer, dashboardDate ? `Preparing (${shortDate(dashboardDate)})` : 'Orders being prepared'],
+                        ['In progress', dashboardActiveSessions.length, Timer, dashboardDate ? `Preparing (${shortDate(dashboardDate)})` : 'Orders being prepared'],
                         ['Ready to serve', dashboardReady.length, Check, 'Fresh from the kitchen'],
                         [dashboardDate === today() ? "Completed today" : dashboardDate === yesterday() ? "Completed yesterday" : dashboardDate ? `Completed (${shortDate(dashboardDate)})` : "All completed", dashboardCompleted.length, ClipboardCheck, dashboardDate ? `Orders served on ${shortDate(dashboardDate)}` : 'Orders served']
                       ].map(([title, value, Icon, sub]) => (
@@ -1209,12 +1241,12 @@ export default function PosWorkspace() {
                     <div className="pos-panels">
                       <section className="pos-panel">
                         <div className="pos-panel-header">
-                          <h2>In progress {dashboardActive.length > 0 && <span className="pos-count">{dashboardActive.length}</span>}</h2>
+                          <h2>In progress {dashboardActiveSessions.length > 0 && <span className="pos-count">{dashboardActiveSessions.length}</span>}</h2>
                           <Link className="pos-text-link" to="/pos/orders">View all <ArrowUpRight size={11} /></Link>
                         </div>
                         <div className="pos-panel-content">
-                          {dashboardActive.length ? dashboardActive.slice(0, 3).map(o => (
-                            <OrderCard key={o.orderId} order={o} paid={paidIds.has(o.orderId)} onDetails={openOrder} onPay={pay} />
+                          {dashboardActiveSessions.length ? dashboardActiveSessions.slice(0, 3).map(s => (
+                            <OrderCard key={s.sessionId} order={s} paid={s.isPaid} onDetails={openOrder} onPay={pay} />
                           )) : (
                             <Empty title="No orders in progress">
                               New orders will appear here as soon as they are placed.<br />
@@ -1226,12 +1258,12 @@ export default function PosWorkspace() {
 
                       <section className="pos-panel">
                         <div className="pos-panel-header">
-                          <h2>Waiting for payment {unpaid.length > 0 && <span className="pos-count">{unpaid.length}</span>}</h2>
-                          <span style={{ fontSize: 10, color: 'var(--p-muted)' }}>{money(unpaid.reduce((n, o) => n + Number(o.total), 0))}</span>
+                          <h2>Waiting for payment {dashboardUnpaidSessions.length > 0 && <span className="pos-count">{dashboardUnpaidSessions.length}</span>}</h2>
+                          <span style={{ fontSize: 10, color: 'var(--p-muted)' }}>{money(dashboardUnpaidSessions.reduce((n, s) => n + Number(s.balanceDue ?? s.grandTotal ?? s.total ?? 0), 0))}</span>
                         </div>
                         <div className="pos-panel-content">
-                          {unpaid.length ? unpaid.slice(0, 3).map(o => (
-                            <OrderCard key={o.orderId} order={o} onDetails={openOrder} onPay={pay} />
+                          {dashboardUnpaidSessions.length ? dashboardUnpaidSessions.slice(0, 3).map(s => (
+                            <OrderCard key={s.sessionId} order={s} onDetails={openOrder} onPay={pay} />
                           )) : (
                             <Empty icon={CreditCard} title="All caught up">Unpaid orders will appear here so you can take care of the bill.</Empty>
                           )}
