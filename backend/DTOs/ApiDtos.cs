@@ -489,7 +489,18 @@ public record CreateStaffDto(
     [Required, EmailAddress] string Email,
     string? Phone,
     string? Role,
-    string? Password
+    string? Password,
+    Guid? RestaurantId = null
+);
+
+public record UpdateStaffDto(
+    [Required] string Name,
+    [Required, EmailAddress] string Email,
+    string? Phone,
+    string? Status,
+    Guid? RestaurantId = null,
+    string? Password = null,
+    string? Role = null
 );
 
 public record ResetStaffPasswordDto(

@@ -585,9 +585,7 @@ public class MenuController : ControllerBase
     [HttpGet("categories")]
     public async Task<IActionResult> GetCategories([FromQuery] string? restaurantId)
     {
-        var targetId = restaurantId.HasValue && restaurantId.Value != Guid.Empty
-            ? restaurantId.Value
-            : UserProvisioning.DefaultRestaurantId;
+        var targetId = await UserProvisioning.ResolveRestaurantIdAsync(_db, restaurantId);
 
         // If requested outlet has no categories, safely fall back to default/active outlet
         if (!await _db.MenuCategories.AnyAsync(c => c.RestaurantId == targetId))
@@ -697,9 +695,7 @@ public class MenuController : ControllerBase
     [HttpGet("items")]
     public async Task<IActionResult> GetMenuItems([FromQuery] string? restaurantId, [FromQuery] Guid? categoryId, [FromQuery] string? vegFilter)
     {
-        var targetId = restaurantId.HasValue && restaurantId.Value != Guid.Empty
-            ? restaurantId.Value
-            : UserProvisioning.DefaultRestaurantId;
+        var targetId = await UserProvisioning.ResolveRestaurantIdAsync(_db, restaurantId);
 
         // If requested outlet has no items, safely fall back to default/active outlet
         if (!await _db.MenuItems.AnyAsync(m => m.RestaurantId == targetId))
@@ -1464,58 +1460,7 @@ public class UsersController : ControllerBase
         await _db.SaveChangesAsync();
         await _audit.LogAsync(user.RestaurantId, _tenant.CurrentUserId, _tenant.CurrentRole, "STAFF_UPDATED", "users", new { user.UserId, user.Role });
 
-        return Ok(new UserDto(user.UserId, user.RestaurantId, user.Name, user.Email, user.Phone, user.Role, user.Status));
-    }
-
-    [Authorize(Roles = $"{UserRoles.SuperAdmin},{UserRoles.Manager}")]
-    [HttpPut("{id:guid}")]
-    public async Task<IActionResult> UpdateStaff(Guid id, [FromBody] UpdateStaffDto dto)
-    {
-        var user = await _db.Users.FindAsync(id);
-        if (user == null || user.Role == UserRoles.Customer)
-            return NotFound(new { message = "Staff member not found." });
-
-        _tenant.EnforceTenantAccess(user.RestaurantId);
-
-        if (!User.IsInRole(UserRoles.SuperAdmin) && user.Role is UserRoles.SuperAdmin or UserRoles.Manager)
-            return Forbid();
-
-        if (string.IsNullOrWhiteSpace(dto.Name) || string.IsNullOrWhiteSpace(dto.Email))
-            return BadRequest(new { message = "Name and email are required." });
-
-        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
-        if (!string.Equals(user.Email, normalizedEmail, StringComparison.OrdinalIgnoreCase))
-        {
-            var emailTaken = await _db.Users.AnyAsync(u => u.UserId != id && u.Email.ToLower() == normalizedEmail);
-            if (emailTaken)
-                return BadRequest(new { message = "A user with this email address already exists." });
-        }
-
-        if (!string.IsNullOrWhiteSpace(dto.Password))
-        {
-            if (dto.Password.Length < 8 || !dto.Password.Any(char.IsLetter) || !dto.Password.Any(char.IsDigit))
-                return BadRequest(new { message = "Password must be at least 8 characters and include letters and numbers." });
-            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
-        }
-
-        user.Name = dto.Name.Trim();
-        user.Email = normalizedEmail;
-        user.Phone = string.IsNullOrWhiteSpace(dto.Phone) ? null : dto.Phone.Trim();
-        if (!string.IsNullOrWhiteSpace(dto.Status))
-        {
-            var nextStatus = dto.Status.Trim().ToUpperInvariant();
-            if (nextStatus is "ACTIVE" or "INACTIVE") user.Status = nextStatus;
-        }
-        if (User.IsInRole(UserRoles.SuperAdmin) && dto.RestaurantId.HasValue && dto.RestaurantId.Value != Guid.Empty)
-        {
-            user.RestaurantId = dto.RestaurantId.Value;
-        }
-        user.UpdatedAt = DateTime.UtcNow;
-
-        await _db.SaveChangesAsync();
-        await _audit.LogAsync(user.RestaurantId, _tenant.CurrentUserId, _tenant.CurrentRole, "STAFF_UPDATED", "users", new { user.UserId, user.Role });
-
-        return Ok(new UserDto(user.UserId, user.RestaurantId, user.Name, user.Email, user.Phone, user.Role, user.Status));
+        return Ok(new UserDto(user.UserId, user.RestaurantId, user.Name, user.Email, user.Phone, user.Role, user.Status, user.EmployeeCode));
     }
 
     [Authorize(Roles = $"{UserRoles.SuperAdmin},{UserRoles.Manager}")]
