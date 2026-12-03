@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertCircle, ArrowUpRight, Building2, CheckCircle2, CircleCheck, Cloud, LayoutGrid,
   LogOut, Mail, MapPin, MessageSquare, Moon, PanelRightOpen, Pencil, Phone, Plus, RefreshCw, Search,
-  Store, Sun, Trash2, UserMinus, UserPlus, Users, Globe, Copy,
+  Store, Sun, Trash2, UserMinus, UserPlus, Users,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { api, getActiveRestaurantId, setActiveRestaurantId } from '../../services/api';
@@ -40,24 +40,13 @@ function Summary({ summary, restaurants, managers }) {
   );
 }
 
-function OutletCard({ outlet, managers, featured, onInspect, onAssign, onEdit, onDelete, onRemoveManager, onOpen, onToggle, updating, headingRef, onNotify }) {
-  const [copied, setCopied] = useState(false);
+function OutletCard({ outlet, managers, featured, onInspect, onAssign, onEdit, onDelete, onRemoveManager, onOpen, onToggle, updating, headingRef }) {
   const { name, status, address, phone, email } = outlet;
   const contacts = [
     ['Address', address, MapPin],
     ['Phone', phone, Phone],
     ['Email', email, Mail],
   ].filter(([, value]) => value);
-
-  const handleCopyLink = () => {
-    const url = `${window.location.origin}/?r=${encodeURIComponent(outlet.restaurantCode || outlet.restaurantId)}`;
-    navigator.clipboard.writeText(url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-    if (onNotify) {
-      onNotify({ message: `Website link for "${name}" copied to clipboard!` });
-    }
-  };
 
   return (
     <article className={`admin-outlet${featured ? ' admin-outlet--detail' : ''}`} aria-label={name}>
@@ -122,45 +111,6 @@ function OutletCard({ outlet, managers, featured, onInspect, onAssign, onEdit, o
               </li>
             ))}</ul>
           ) : <p>{managers ? 'Unassigned' : 'Manager details unavailable'}</p>}
-        </div>
-
-        <div className="admin-outlet-web-links" style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-          <a
-            href={`/?r=${encodeURIComponent(outlet.restaurantCode || outlet.restaurantId)}`}
-            target="_blank"
-            rel="noreferrer"
-            className="admin-button"
-            style={{
-              flex: 1,
-              textDecoration: 'none',
-              background: 'rgba(16, 185, 129, 0.08)',
-              color: '#059669',
-              borderColor: 'rgba(16, 185, 129, 0.3)',
-              fontWeight: 650,
-              fontSize: 12,
-              gap: 6
-            }}
-            title="Open Customer Website in a new tab"
-          >
-            <Globe size={14} /> Website ↗
-          </a>
-          <button
-            type="button"
-            className="admin-button"
-            style={{
-              flex: 1,
-              fontWeight: 650,
-              fontSize: 12,
-              gap: 6,
-              color: copied ? '#059669' : undefined,
-              borderColor: copied ? 'rgba(16, 185, 129, 0.4)' : undefined
-            }}
-            onClick={handleCopyLink}
-            title="Copy Customer Website URL"
-          >
-            {copied ? <CheckCircle2 size={14} style={{ color: '#059669' }} /> : <Copy size={13} />}
-            <span>{copied ? 'Copied!' : 'Copy Link'}</span>
-          </button>
         </div>
       </div>
     </article>
@@ -336,8 +286,7 @@ export default function SuperAdminDashboard() {
       managers={managers && (managersByOutlet.get(outlet.restaurantId) || [])}
       onAssign={assignManager} onEdit={editOutlet} onDelete={deleteOutlet} onRemoveManager={removeManager} onOpen={openWorkspace} onToggle={toggleStatus} updating={updating}
       onInspect={!featured && detailOutlet ? () => setSelectedId(outlet.restaurantId) : undefined}
-      headingRef={featured ? detailHeading : undefined}
-      onNotify={setNotification} />
+      headingRef={featured ? detailHeading : undefined} />
   );
 
   const records = isOutlets ? restaurants : managers;
