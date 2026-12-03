@@ -14,7 +14,7 @@ public record RegisterRequest(
 );
 
 public record LoginRequest(
-    [Required, EmailAddress] string Email,
+    [Required] string Email,
     [Required] string Password
 );
 
@@ -471,7 +471,8 @@ public record UpdateRestaurantSettingsDto(
     string? Email,
     string? Address,
     string? OpeningHours,
-    string? Settings
+    string? Settings,
+    string? Logo = null
 );
 
 public record CreateStaffRequest(
@@ -488,17 +489,7 @@ public record CreateStaffDto(
     [Required, EmailAddress] string Email,
     string? Phone,
     string? Role,
-    string? Password,
-    Guid? RestaurantId = null
-);
-
-public record UpdateStaffDto(
-    [Required] string Name,
-    [Required, EmailAddress] string Email,
-    string? Phone,
-    string? Status,
-    Guid? RestaurantId = null,
-    string? Password = null
+    string? Password
 );
 
 public record ResetStaffPasswordDto(

@@ -68,7 +68,7 @@ export default function CustomerLoginPage() {
               <circle cx="22" cy="22" r="2.2" fill="#AF905C" />
             </svg>
             <h1 className="font-serif text-2xl sm:text-3xl text-[#11164b] font-semibold tracking-tight">
-              {mode === 'register' ? 'Join Bistro & Bloom' : mode === 'reset' ? 'Reset password' : 'Sign in to order'}
+              {mode === 'register' ? 'Join BistroPOS' : mode === 'reset' ? 'Reset password' : 'Sign in to order'}
             </h1>
             <p className="mt-2 text-xs text-[#75666b] leading-relaxed">
               {mode === 'register'
@@ -213,14 +213,14 @@ export default function CustomerLoginPage() {
             )}
           </div>
 
-          <div className="mt-5">
-            <Link
-              to="/track-order"
-              className="w-full py-2.5 px-4 rounded-xl border border-[#ecd3d0] bg-[#faf1f0] hover:bg-[#f3e5e3] text-[#11164b] font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
-            >
-              <Compass size={15} className="text-[#a61920]" />
-              <span>Track order</span>
-              <ArrowRight size={14} className="text-[#a61920]" />
+          <div className="mt-6 rounded-xl bg-[#faf1f0] p-4 text-xs text-[#75666b] flex items-center gap-3">
+            <Compass size={20} className="text-[#a61920] shrink-0" />
+            <div className="flex-1">
+              <strong className="block text-[#11164b]">Guest order?</strong>
+              <span>Track an existing delivery or takeaway without logging in.</span>
+            </div>
+            <Link to="/track-order" className="text-xs font-semibold text-[#a61920] hover:underline shrink-0">
+              Track &rarr;
             </Link>
           </div>
         </div>

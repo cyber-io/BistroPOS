@@ -6,27 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="theme-color" content="#162821" />
-    <title>BistroPOS</title>
-    <script>
-      // Silence React DevTools download prompt & browser extension header warnings without breaking Fast Refresh
-      if (typeof window !== 'undefined') {
-        const _origInfo = console.info;
-        console.info = function (...args) {
-          if (args.some(a => typeof a === 'string' && a.includes('React DevTools'))) return;
-          _origInfo.apply(console, args);
-        };
-        const _origWarn = console.warn;
-        console.warn = function (...args) {
-          if (args.some(a => typeof a === 'string' && (a.includes('Permissions-Policy') || a.includes('browsing-topics') || a.includes('private-state-token')))) return;
-          _origWarn.apply(console, args);
-        };
-        const _origError = console.error;
-        console.error = function (...args) {
-          if (args.some(a => typeof a === 'string' && (a.includes('Permissions-Policy') || a.includes('browsing-topics') || a.includes('private-state-token')))) return;
-          _origError.apply(console, args);
-        };
-      }
-    </script>
+    <title>Bistro & Bloom</title>
     <!-- Google Fonts for Bistro & Bloom editorial serif and refined modern sans -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

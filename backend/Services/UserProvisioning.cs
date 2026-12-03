@@ -746,4 +746,41 @@ public static class UserProvisioning
 
         return $"{prefix}-{maxNumber + 1}";
     }
+
+    public static async Task<Guid> ResolveRestaurantIdAsync(RestaurantDbContext db, string? idOrCode)
+    {
+        if (string.IsNullOrWhiteSpace(idOrCode))
+            return DefaultRestaurantId;
+
+        if (Guid.TryParse(idOrCode, out var guid) && guid != Guid.Empty)
+            return guid;
+
+        var clean = idOrCode.Trim().ToUpperInvariant();
+        if (!clean.StartsWith("RST-") && int.TryParse(clean, out _))
+            clean = $"RST-{clean}";
+
+        var rest = await db.Restaurants.FirstOrDefaultAsync(r => r.RestaurantCode == clean);
+        if (rest != null) return rest.RestaurantId;
+
+        // Support lookup by restaurant name or slug: e.g. "nacl" or "bistro-bloom"
+        var rawId = idOrCode.Trim();
+        var normalizedSlug = rawId.ToLowerInvariant().Replace("-", " ");
+        var normalizedCompact = rawId.ToLowerInvariant().Replace("-", "").Replace(" ", "").Replace("&", "and");
+
+        var allRestaurants = await db.Restaurants.Where(r => r.Status == "ACTIVE").ToListAsync();
+        var byName = allRestaurants.FirstOrDefault(r =>
+            string.Equals(r.RestaurantCode, rawId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.Name, rawId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.Name.Replace("&", "and").Replace(" ", ""), normalizedCompact, StringComparison.OrdinalIgnoreCase) ||
+            r.Name.ToLowerInvariant().Contains(normalizedSlug) ||
+            (!string.IsNullOrWhiteSpace(r.Settings) && (
+                r.Settings.Contains($"\"subdomain\":\"{rawId}\"", StringComparison.OrdinalIgnoreCase) ||
+                r.Settings.Contains($"\"customDomain\":\"{rawId}\"", StringComparison.OrdinalIgnoreCase)
+            ))
+        );
+        if (byName != null) return byName.RestaurantId;
+
+        var activeFallback = await db.Restaurants.Where(r => r.Status == "ACTIVE").Select(r => (Guid?)r.RestaurantId).FirstOrDefaultAsync();
+        return activeFallback ?? DefaultRestaurantId;
+    }
 }

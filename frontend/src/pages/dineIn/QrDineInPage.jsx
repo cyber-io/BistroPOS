@@ -12,6 +12,7 @@ import DigitalReceiptAndFeedbackModal from '../../components/billing/DigitalRece
 import WifiAndEntertainmentCard from '../../components/entertainment/WifiAndEntertainmentCard';
 import AiRecommendationsRail from '../../components/common/AiRecommendationsRail';
 import { translations, getCategoryTranslation } from '../../services/menuTranslations';
+import { soundEffects } from '../../services/soundEffects';
 import {
   Utensils,
   ShoppingBag,
@@ -21,6 +22,7 @@ import {
   AlertCircle,
   XCircle,
   ChefHat,
+  Bell,
   Search,
   Flame,
   Candy,
@@ -41,7 +43,8 @@ import {
   Gamepad2,
   Users,
   User,
-  Phone
+  Phone,
+  History
 } from 'lucide-react';
 
 const getCategoryIcon = (name = '') => {
@@ -61,6 +64,155 @@ const getCategoryIcon = (name = '') => {
   if (n.includes('grill') || n.includes('bbq') || n.includes('tandoor') || n.includes('tikka')) return '🍢';
   return '🍽️';
 };
+
+const ORDER_HISTORY_KEY = 'bistro_customer_order_history';
+
+function getLocalOrderHistory() {
+  try {
+    const raw = localStorage.getItem(ORDER_HISTORY_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOrderToLocalHistory(order, restName, tableNum) {
+  if (!order || !order.orderId) return;
+  try {
+    const existing = getLocalOrderHistory();
+    const idx = existing.findIndex(o => o.orderId === order.orderId);
+    const entry = {
+      orderId: order.orderId,
+      orderNumber: order.orderNumber,
+      restaurantId: order.restaurantId,
+      restaurantName: restName || order.restaurantName || 'BistroPOS',
+      tableNumber: tableNum || order.tableNumber || '',
+      createdAt: order.createdAt || new Date().toISOString(),
+      status: order.status || 'NEW',
+      paymentStatus: order.paymentStatus || 'UNPAID',
+      total: Number(order.total || 0),
+      items: (order.items || []).map(i => ({
+        orderItemId: i.orderItemId,
+        name: i.name || i.itemName,
+        quantity: Number(i.quantity || 1),
+        price: Number(i.price || 0),
+        lineTotal: Number(i.lineTotal || (Number(i.price || 0) * Number(i.quantity || 1)))
+      }))
+    };
+    if (idx >= 0) {
+      existing[idx] = { ...existing[idx], ...entry };
+    } else {
+      existing.unshift(entry);
+    }
+    localStorage.setItem(ORDER_HISTORY_KEY, JSON.stringify(existing.slice(0, 30)));
+  } catch {}
+}
+
+function MyOrdersModal({ isOpen, onClose, orders = [], onReorder }) {
+  if (!isOpen) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+      <div className="bg-white rounded-3xl max-w-lg w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden">
+        {/* Header */}
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+              <History size={18} className="text-amber-300" />
+            </div>
+            <div>
+              <h3 className="text-base font-black tracking-tight">My Orders &amp; History</h3>
+              <p className="text-[11px] text-slate-300">
+                {orders.length} past order{orders.length === 1 ? '' : 's'} saved on this device
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* Content list */}
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 flex-1 bg-slate-50">
+          {orders.length === 0 ? (
+            <div className="py-12 text-center space-y-3">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 text-amber-500 flex items-center justify-center">
+                <ShoppingBag size={24} />
+              </div>
+              <h4 className="text-sm font-bold text-slate-800">No Past Orders Found</h4>
+              <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+                When you place orders at this table or restaurant, they are saved here so you can easily review what you enjoyed.
+              </p>
+            </div>
+          ) : (
+            orders.map((ord, idx) => {
+              const formattedDate = ord.createdAt
+                ? new Date(ord.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                : 'Recent order';
+              return (
+                <div key={ord.orderId || idx} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-extrabold text-slate-900 text-sm">
+                        #{ord.orderNumber || 'Order'}
+                      </span>
+                      <span className="text-[11px] text-slate-400 block mt-0.5">
+                        {formattedDate} {ord.tableNumber ? `· Table ${ord.tableNumber}` : ''}
+                      </span>
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${
+                      ord.status === 'READY' ? 'bg-purple-100 text-purple-700' :
+                      ord.status === 'DELIVERED' ? 'bg-emerald-100 text-emerald-700' :
+                      ord.status === 'PREPARING' ? 'bg-amber-100 text-amber-700' :
+                      ord.paymentStatus === 'PAID' ? 'bg-emerald-100 text-emerald-700' :
+                      'bg-slate-100 text-slate-700'
+                    }`}>
+                      {ord.status?.replaceAll('_', ' ') || 'CONFIRMED'}
+                    </span>
+                  </div>
+
+                  {/* Items list */}
+                  <div className="p-2.5 rounded-xl bg-slate-50 space-y-1.5 text-xs text-slate-700">
+                    {(ord.items || []).map((item, itemIdx) => (
+                      <div key={item.orderItemId || itemIdx} className="flex items-center justify-between">
+                        <span className="font-medium truncate pr-2">
+                          <b className="text-slate-900">{item.quantity}×</b> {item.name}
+                        </span>
+                        <span className="font-bold text-slate-900 whitespace-nowrap">
+                          ₹{Number(item.lineTotal || (item.price * item.quantity) || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-xs">
+                    <span className="text-slate-500 font-medium">Total Bill</span>
+                    <span className="font-black text-slate-900 text-sm">
+                      ₹{Number(ord.total || 0).toFixed(2)}
+                    </span>
+                  </div>
+
+                  {onReorder && ord.items && ord.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onReorder(ord)}
+                      className="w-full mt-1 py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-emerald-200"
+                    >
+                      <ShoppingBag size={14} />
+                      <span>Re-order dishes to cart</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function QrDineInPage() {
   const { restaurantId, tableId } = useParams();
@@ -103,6 +255,9 @@ export default function QrDineInPage() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [selectedItemForModal, setSelectedItemForModal] = useState(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+  const [receiptOrder, setReceiptOrder] = useState(null);
+  const [isMyOrdersOpen, setIsMyOrdersOpen] = useState(false);
+  const [myOrdersHistory, setMyOrdersHistory] = useState(() => getLocalOrderHistory());
 
   // Guest Identification (Customer Name & Mobile Number)
   const [guestName, setGuestName] = useState('');
@@ -115,6 +270,7 @@ export default function QrDineInPage() {
   const [cancelSecondsRemaining, setCancelSecondsRemaining] = useState(0);
   const [isCancelling, setIsCancelling] = useState(false);
   const [waiterArrivingMsg, setWaiterArrivingMsg] = useState(null);
+  const [foodReadyAlert, setFoodReadyAlert] = useState(null);
 
   useEffect(() => { activeOrderRef.current = activeOrder; }, [activeOrder]);
   const updateActiveOrder = useCallback(order => {
@@ -124,12 +280,9 @@ export default function QrDineInPage() {
     setActiveOrder(validOrder);
     activeOrderRef.current = validOrder;
     if (validOrder?.status === 'PENDING_CONFIRMATION') {
-      const promptKey = `${validOrder.orderId}:${validOrder.confirmationRequestedAt || ''}`;
-      if (!promptedOrders.current.has(promptKey)) {
-        promptedOrders.current.add(promptKey);
-        setIsReceiptModalOpen(true);
-      }
-    } else setIsReceiptModalOpen(false);
+      setReceiptOrder(validOrder);
+      setIsReceiptModalOpen(true);
+    }
   }, []);
 
   // Restore guest info from active order or localStorage
@@ -207,15 +360,17 @@ export default function QrDineInPage() {
       setRestaurant(rest); setTable(currentTable); setCategories(cats); setMenuItems(itemsList); setTableSession(session);
 
       const sessionOrders = Array.isArray(session?.orders) ? session.orders : [];
-      const orderMap = new Map();
-      sessionOrders.forEach(o => {
-        if (o && o.orderId && o.status !== 'CANCELLED') orderMap.set(o.orderId, o);
-      });
-      orders.filter(o => o.tableId === currentTable.tableId && o.status !== 'CANCELLED').forEach(o => {
-        if (o && o.orderId) orderMap.set(o.orderId, o);
-      });
-      const curTableOrders = Array.from(orderMap.values()).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      // Only keep orders that belong to the active dining session and are not cancelled
+      const activeSessionOrders = sessionOrders.filter(o => o && o.orderId && o.status !== 'CANCELLED');
+
+      // Keep active dining session orders intact
+      const curTableOrders = activeSessionOrders;
+
       setTableOrders(curTableOrders);
+      if (curTableOrders.length > 0) {
+        setTable(prev => prev ? { ...prev, status: 'OCCUPIED' } : prev);
+        curTableOrders.forEach(ord => saveOrderToLocalHistory(ord, rest?.name, currentTable?.tableNumber));
+      }
 
       const context = { tableId: currentTable.tableId, tableNumber: currentTable.tableNumber, restaurantId: rest.restaurantId };
       if (switchOrderContext) switchOrderContext('DINE_IN_QR', context);
@@ -226,8 +381,8 @@ export default function QrDineInPage() {
         order.status !== 'CANCELLED' &&
         order.paymentStatus !== 'PAID' &&
         (Number(order.paidAmount) || 0) < (Number(order.total) || 0) - 0.05
-      ) || curTableOrders.find(order => !['CANCELLED'].includes(order.status)) || null;
-      updateActiveOrder(activeTableOrder);
+      );
+      updateActiveOrder(activeTableOrder || curTableOrders.find(order => !['DELIVERED', 'CANCELLED'].includes(order.status)) || null);
       if (!activeTableOrder) {
         try { localStorage.removeItem(`bistro_table_guest_${currentTable.tableId}`); } catch {}
       } else {
@@ -251,30 +406,29 @@ export default function QrDineInPage() {
 
     const syncTableSession = async () => {
       try {
-        const [sess, localOrders] = await Promise.all([
-          api.getTableSession(table.tableId).catch(() => null),
-          api.getOrders().catch(() => [])
-        ]);
+        const sess = await api.getTableSession(table.tableId).catch(() => null);
         if (!active) return;
         if (sess) setTableSession(sess);
         const sessOrders = Array.isArray(sess?.orders) ? sess.orders : [];
-        const deviceOrders = localOrders.filter(o => o.tableId === table.tableId);
-        const map = new Map();
-        sessOrders.forEach(o => { if (o && o.orderId && o.status !== 'CANCELLED') map.set(o.orderId, o); });
-        deviceOrders.forEach(o => { if (o && o.orderId && o.status !== 'CANCELLED') map.set(o.orderId, o); });
-        const list = Array.from(map.values()).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        const activeOrders = sessOrders.filter(o => o && o.orderId && o.status !== 'CANCELLED');
+        const list = activeOrders;
         if (active) {
           setTableOrders(list);
+          if (list.length > 0) {
+            setTable(prev => prev ? { ...prev, status: 'OCCUPIED' } : prev);
+            list.forEach(ord => saveOrderToLocalHistory(ord, restaurant?.name, table?.tableNumber));
+          } else {
+            // No active orders in this session -> Table is fresh / reset!
+            updateActiveOrder(null);
+            setBillRequested(false);
+          }
           const current = activeOrderRef.current;
           if (current) {
             const updated = list.find(o => o.orderId === current.orderId);
             if (updated) updateActiveOrder(updated);
+            else if (list.length === 0) updateActiveOrder(null);
           } else {
-            const pending = list.find(o =>
-              o.status !== 'CANCELLED' &&
-              o.paymentStatus !== 'PAID' &&
-              (Number(o.paidAmount) || 0) < (Number(o.total) || 0) - 0.05
-            ) || list.find(o => !['CANCELLED'].includes(o.status)) || null;
+            const pending = list.find(o => !['DELIVERED'].includes(o.status));
             if (pending) updateActiveOrder(pending);
           }
         }
@@ -284,9 +438,43 @@ export default function QrDineInPage() {
     };
 
     const unsub = subscribeRealtimeEvents((type, payload) => {
-      if (type === 'ORDER_STATUS_CHANGED' || type === 'NEW_ORDER' || type === 'TABLE_ORDER_READY' || type === 'TABLE_STATUS_UPDATED') {
+      if (type === 'TABLE_PAYMENT_COMPLETED') {
+        try { soundEffects.playSuccess?.(); } catch {}
+        addToast('Bill paid and confirmed! Thank you for dining with us.', 'success');
+        setBillRequested(false);
+        try { localStorage.removeItem(`bistro_table_guest_${table.tableId}`); } catch {}
         syncTableSession();
       }
+
+      if (type === 'ORDER_STATUS_CHANGED' || type === 'NEW_ORDER' || type === 'TABLE_ORDER_READY' || type === 'TABLE_STATUS_UPDATED' || type === 'HELP_REQUEST_RESOLVED') {
+        syncTableSession();
+      }
+
+      const status = payload?.newStatus || payload?.status || payload?.order?.status;
+      const orderNum = payload?.orderNumber || payload?.order?.orderNumber || '';
+
+      // Realtime Food Ready Notification for customer
+      if (type === 'TABLE_ORDER_READY' || status === 'READY') {
+        try { soundEffects.playOrderReady(); } catch {}
+        setFoodReadyAlert({
+          orderNumber: orderNum,
+          orderId: payload?.orderId || payload?.order?.orderId,
+          at: new Date()
+        });
+        addToast(
+          `🎉 Food is Ready! Chef has prepared your order #${orderNum}. Floor staff is serving it to your table.`,
+          'success'
+        );
+      }
+
+      // Realtime Confirmation Prompt when order is delivered or needs confirmation
+      if (type === 'ORDER_CONFIRMATION_PROMPT' || status === 'PENDING_CONFIRMATION') {
+        const target = (tableOrders || []).find(o => o.orderId === payload?.orderId || o.orderNumber === orderNum) || activeOrder || payload?.order;
+        if (target) setReceiptOrder(target);
+        setIsReceiptModalOpen(true);
+        addToast(`Order #${orderNum || target?.orderNumber || ''} delivered! Please confirm you have received your order.`, 'info');
+      }
+
       if (type === 'WAITER_HELP_ACCEPTED' && payload.tableId === table.tableId) setWaiterArrivingMsg(`The waiter ${payload.waiterName || payload.assignedWaiterName || ''} is coming.`);
       if (type === 'HELP_REQUEST_RESOLVED' && payload.tableId === table.tableId) setWaiterArrivingMsg(null);
       if (type === 'FOOD_AVAILABILITY_CHANGED') setMenuItems(previous => previous.map(item => item.menuItemId === payload.menuItemId ? { ...item, availability: payload.availability } : item));
@@ -385,9 +573,12 @@ export default function QrDineInPage() {
         customerPhone: phone || null,
         items
       });
+      setTable(prev => prev ? { ...prev, status: 'OCCUPIED' } : prev);
       const isExistingOrder = activeOrder && activeOrder.orderId === order.orderId;
       updateActiveOrder(order);
       setTableOrders(prev => [order, ...prev.filter(o => o.orderId !== order.orderId)]);
+      saveOrderToLocalHistory(order, restaurant?.name, table?.tableNumber);
+      setMyOrdersHistory(getLocalOrderHistory());
       clearCart();
       setIsCartOpen(false);
       addToast(
@@ -414,6 +605,29 @@ export default function QrDineInPage() {
     } finally {
       placingRef.current = false;
       setIsPlacing(false);
+    }
+  };
+
+  // Re-order past order dishes
+  const handleReorder = (pastOrder) => {
+    if (!pastOrder || !pastOrder.items || !pastOrder.items.length) return;
+    let addedCount = 0;
+    pastOrder.items.forEach(it => {
+      const target = menuItems.find(m =>
+        (m.menuItemId && it.orderItemId && m.menuItemId === it.orderItemId) ||
+        (m.name && it.name && m.name.toLowerCase() === it.name.toLowerCase())
+      );
+      if (target) {
+        addItem(target, Number(it.quantity) || 1);
+        addedCount += Number(it.quantity) || 1;
+      }
+    });
+    if (addedCount > 0) {
+      addToast(`Added ${addedCount} dish(es) from Order #${pastOrder.orderNumber} to your cart!`, 'success');
+      setIsMyOrdersOpen(false);
+      setIsCartOpen(true);
+    } else {
+      addToast('Dishes from this past order are currently not on today’s active menu.', 'warning');
     }
   };
 
@@ -559,7 +773,24 @@ export default function QrDineInPage() {
               <Gamepad2 size={18} />
             </button>
 
-            {/* 3. Help Button */}
+            {/* 3. My Orders & Cache History Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setMyOrdersHistory(getLocalOrderHistory());
+                setIsMyOrdersOpen(true);
+              }}
+              className="h-9 px-2.5 sm:px-3 rounded-2xl bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 flex items-center gap-1.5 transition-all shadow-2xs active:scale-95"
+              title="My Orders & Past History"
+            >
+              <History size={15} className="text-brand-600" />
+              <span className="text-xs font-bold hidden xs:inline">My Orders</span>
+              {myOrdersHistory.length > 0 && (
+                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+              )}
+            </button>
+
+            {/* 4. Help Button */}
             <button
               type="button"
               onClick={() => setIsHelpOpen(true)}
@@ -590,6 +821,38 @@ export default function QrDineInPage() {
 
       {/* Main Content Area */}
       <main className="max-w-2xl mx-auto px-4 pt-3 space-y-3">
+        {/* Realtime Food Ready Notification Banner (visible across all tabs) */}
+        {foodReadyAlert && (
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 text-white shadow-lg shadow-emerald-600/20 border border-emerald-400/40 flex items-center justify-between gap-3 animate-pulse">
+            <div className="flex items-center space-x-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0">
+                <Bell className="w-5 h-5 text-white animate-bounce" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black tracking-wide">🎉 Food is Ready!</span>
+                  {foodReadyAlert.orderNumber && (
+                    <span className="text-[10px] bg-white/25 px-2 py-0.5 rounded-full font-bold uppercase">
+                      Order #{foodReadyAlert.orderNumber}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-emerald-100 font-medium mt-0.5 leading-snug">
+                  The kitchen has completed cooking your dishes! Floor staff is serving them to {table ? `Table ${table.tableNumber}` : 'your table'}.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFoodReadyAlert(null)}
+              className="p-1.5 rounded-xl bg-white/10 hover:bg-white/25 text-white transition-colors shrink-0"
+              aria-label="Dismiss alert"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
         {/* Table Orders Active Notification Strip when dining session has placed orders */}
         {tableOrders.length > 0 && activeTab === 'MENU' && (
           <div className="flex items-center justify-between gap-2 p-2.5 px-3.5 rounded-2xl bg-gradient-to-r from-slate-900 to-indigo-950 text-white shadow-xs">
@@ -656,8 +919,10 @@ export default function QrDineInPage() {
               }`}>
                 2. Cooking
               </div>
-              <div className={`p-1.5 rounded-lg border ${
-                activeOrder.status === 'READY' ? 'bg-purple-50 border-purple-300 text-purple-700 font-bold' : 'border-slate-200 text-slate-500'
+              <div className={`p-1.5 rounded-lg border transition-all ${
+                activeOrder.status === 'READY'
+                  ? 'bg-purple-600 border-purple-500 text-white font-black shadow-sm ring-2 ring-purple-300 animate-pulse'
+                  : 'border-slate-200 text-slate-500'
               }`}>
                 3. Ready
               </div>
@@ -690,6 +955,14 @@ export default function QrDineInPage() {
               </div>
             )}
 
+            {/* Food Ready Alert Box */}
+            {activeOrder.status === 'READY' && (
+              <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 text-xs flex items-center space-x-2.5 text-purple-950 font-semibold shadow-xs">
+                <CheckCircle2 className="w-4 h-4 text-purple-600 shrink-0" />
+                <span>🎉 Chef has prepared your dishes! Your food is ready and floor staff is serving it to {table ? `Table ${table.tableNumber}` : 'your table'}.</span>
+              </div>
+            )}
+
             {/* 1-Minute Cancellation Countdown Window (Section 5) */}
             {activeOrder.status === 'NEW' && (
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs">
@@ -718,8 +991,11 @@ export default function QrDineInPage() {
             {activeOrder.status === 'CANCELLED' && <p className="text-xs text-red-700 bg-red-50 p-3 rounded-lg">{activeOrder.rejectionReason || activeOrder.cancellationReason || 'This order was cancelled.'}</p>}
             {activeOrder.status === 'PENDING_CONFIRMATION' && (
               <button
-                onClick={() => setIsReceiptModalOpen(true)}
-                className="w-full py-2 px-3 rounded-xl bg-brand-500 text-white font-bold text-xs flex items-center justify-center space-x-1 shadow-sm"
+                onClick={() => {
+                  setReceiptOrder(activeOrder);
+                  setIsReceiptModalOpen(true);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold text-xs flex items-center justify-center space-x-2 shadow-md animate-bounce"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>Confirm Food Received (Tap Here)</span>
@@ -820,16 +1096,31 @@ export default function QrDineInPage() {
                       ₹{totalTableSpend.toFixed(2)}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedOrderForFeedback(tableOrders[0]);
-                      setIsFeedbackReceiptOpen(true);
-                    }}
-                    className="w-full py-2.5 px-4 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95"
-                  >
-                    <Receipt size={14} /> Receipt & Review
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedOrderForFeedback(tableOrders[0]);
+                        setIsFeedbackReceiptOpen(true);
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95"
+                    >
+                      <Receipt size={14} /> Receipt & Review
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTableOrders([]);
+                        updateActiveOrder(null);
+                        try { localStorage.removeItem(`bistro_table_guest_${table?.tableId}`); } catch {}
+                        addToast('Table session reset! You can now place fresh orders.', 'success');
+                        setActiveTab('MENU');
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95"
+                    >
+                      <Plus size={14} /> Start Fresh Order
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -881,6 +1172,20 @@ export default function QrDineInPage() {
                     </span>
                     <strong className="text-slate-900">₹{Number(ord.total).toFixed(2)}</strong>
                   </div>
+
+                  {ord.status === 'PENDING_CONFIRMATION' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReceiptOrder(ord);
+                        setIsReceiptModalOpen(true);
+                      }}
+                      className="w-full mt-2 py-2 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all"
+                    >
+                      <CheckCircle2 size={14} />
+                      <span>Confirm Food Received (Tap Here)</span>
+                    </button>
+                  )}
                 </div>
               ))
             )}
@@ -1454,10 +1759,44 @@ export default function QrDineInPage() {
       <OrderReceiptModal
         isOpen={isReceiptModalOpen}
         onClose={() => setIsReceiptModalOpen(false)}
-        order={activeOrder}
+        order={receiptOrder || activeOrder || tableOrders.find(o => o.status === 'PENDING_CONFIRMATION') || tableOrders[0]}
         onConfirmed={(received) => {
           if (received) {
             setActiveOrder(prev => prev ? { ...prev, status: 'DELIVERED' } : null);
+          }
+        }}
+      />
+
+      {/* User Request: QR Menu Pay Table Bill & Split Bill Modal with All Gateways */}
+      <QrTablePaymentModal
+        isOpen={isPayModalOpen}
+        onClose={() => setIsPayModalOpen(false)}
+        table={table}
+        tableOrders={tableOrders}
+        tableSession={tableSession}
+        restaurant={restaurant}
+        onPaymentSuccess={async (payResult) => {
+          try {
+            const sess = table?.tableId ? await api.getTableSession(table.tableId) : null;
+            if (sess && Array.isArray(sess.orders)) {
+              setTableSession(sess);
+              const freshOrders = sess.orders.filter(o => o && o.orderId && o.status !== 'CANCELLED');
+              setTableOrders(freshOrders);
+              setPaidOrderIds(new Set(freshOrders.filter(o => o.paymentStatus === 'PAID').map(o => o.orderId)));
+              const latestActive = activeOrder ? freshOrders.find(o => o.orderId === activeOrder.orderId) : freshOrders[0];
+              if (latestActive) setActiveOrder(latestActive);
+              if (payResult?.paymentCompleted && !payResult?.payShareOnly) {
+                setSelectedOrderForFeedback(latestActive || freshOrders[0] || activeOrder);
+                setIsFeedbackReceiptOpen(true);
+              }
+              return;
+            }
+          } catch (syncErr) {
+            console.warn('Unable to refresh table orders after payment:', syncErr);
+          }
+          if (payResult?.paymentCompleted && !payResult?.payShareOnly) {
+            setSelectedOrderForFeedback(tableOrders[0] || activeOrder);
+            setIsFeedbackReceiptOpen(true);
           }
         }}
       />

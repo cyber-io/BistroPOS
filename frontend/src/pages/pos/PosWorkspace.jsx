@@ -144,13 +144,16 @@ function Totals({ order }) { return <div className="pos-detail-totals"><div><spa
 
 function OrderCard({ order, onDetails, onPay, paid = false }) {
   const items = order?.items || [];
+  const isMultiOrder = order?.orders && order.orders.length > 1;
+  const isDineIn = order?.tableNumber || order?.tableId;
+
   return (
     <article className="pos-order-card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="pos-order-card-top">
         <div style={{ width: '100%' }}>
           <div className="pos-order-number">
-            <span>{order?.orderNumber}</span>
-            <span>{time(order?.createdAt)}</span>
+            <span>{order?.orderNumber || order?.sessionId || (isDineIn ? `Table ${order.tableNumber}` : 'Order')}</span>
+            <span>{time(order?.createdAt || order?.startedAt)}</span>
           </div>
           <div className="pos-order-title">
             <span className="pos-table-chip">
@@ -158,7 +161,9 @@ function OrderCard({ order, onDetails, onPay, paid = false }) {
             </span>
             <div>
               <strong>{order?.customerName || (order?.tableNumber ? tableTitle(order) : 'Guest')}</strong>
-              <small>{SOURCES[order?.source] || 'Order'} · {items.reduce((n, i) => n + (Number(i.quantity) || 0), 0)} items</small>
+              <small>
+                {SOURCES[order?.source] || (isDineIn ? 'Dine in' : 'Order')} · {items.reduce((n, i) => n + (Number(i.quantity) || 0), 0)} items {isMultiOrder ? `(${order.orders.length} tickets)` : ''}
+              </small>
             </div>
             <span style={{ marginLeft: 'auto' }}><Badge status={order?.status} /></span>
           </div>
@@ -169,14 +174,14 @@ function OrderCard({ order, onDetails, onPay, paid = false }) {
           <div key={idx}>
             <span>{i.quantity}×</span>
             <span style={{ flex: 1 }}>{i.name || i.itemName || 'Item'}</span>
-            <span>{money(i.lineTotal)}</span>
+            <span>{money(i.lineTotal || (Number(i.price || 0) * Number(i.quantity || 1)))}</span>
           </div>
         ))}
         {items.length > 3 && <div><span>+{items.length - 3} more items</span></div>}
       </div>
       <div className="pos-order-total" style={{ marginTop: 'auto' }}>
         <span>Total</span>
-        <strong>{money(order?.total)}</strong>
+        <strong>{money(order?.grandTotal || order?.total)}</strong>
       </div>
       <div className="pos-order-card-actions">
         <button className="pos-button small" onClick={() => onDetails(order)}>
@@ -184,7 +189,7 @@ function OrderCard({ order, onDetails, onPay, paid = false }) {
         </button>
         {!['CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(order?.status) && (
           <button className={`pos-button small ${paid ? '' : 'primary'}`} disabled={paid} onClick={() => onPay(order)}>
-            {paid ? <><Check size={12} /> Paid</> : 'Pay bill'}
+            {paid ? <><Check size={12} /> Paid</> : (isDineIn ? 'Pay table bill' : 'Pay bill')}
           </button>
         )}
       </div>
@@ -310,9 +315,13 @@ function createSessionObj(type, orders, tableInfo, paidIds) {
   const newItems = items.filter(i => !['DELIVERED', 'PICKED_UP', 'CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(i.itemStatus || i.orderStatus));
   const deliveredItems = items.filter(i => ['DELIVERED', 'PICKED_UP'].includes(i.itemStatus || i.orderStatus));
 
+  const total = Math.round(grandTotal * 100) / 100;
+  const balanceDue = Math.max(0, Math.round((grandTotal - paidAmount) * 100) / 100);
+
   return {
     type,
     sessionId,
+    id: sessionId,
     tableId: tableInfo?.tableId || firstOrder?.tableId,
     tableNumber,
     tableName: tableTitleText,
@@ -321,6 +330,11 @@ function createSessionObj(type, orders, tableInfo, paidIds) {
     customerPhone,
     startedAt: firstOrder?.createdAt,
     latestAt: lastOrder?.createdAt,
+    createdAt: firstOrder?.createdAt,
+    orderNumber: isDineIn
+      ? (orders.length > 1 ? `${tableTitleText} (${orders.length} tickets)` : (firstOrder?.orderNumber || tableTitleText))
+      : (firstOrder?.orderNumber || sessionId),
+    orderId: firstOrder?.orderId,
     source: firstOrder?.source || 'DINE_IN_QR',
     orders,
     newOrders,
@@ -333,9 +347,10 @@ function createSessionObj(type, orders, tableInfo, paidIds) {
     tax: Math.round(tax * 100) / 100,
     discount: Math.round(discount * 100) / 100,
     deliveryFee: Math.round(deliveryFee * 100) / 100,
-    grandTotal: Math.round(grandTotal * 100) / 100,
+    grandTotal: total,
+    total,
     paidAmount: Math.round(paidAmount * 100) / 100,
-    balanceDue: Math.max(0, Math.round((grandTotal - paidAmount) * 100) / 100),
+    balanceDue,
     isPaid,
     isCancelled,
     isClosed,
@@ -412,29 +427,34 @@ function groupOrdersIntoSessions(orders, tables, paidIds, orderDate, payments = 
       // Check if this order marks a new dining session / different customer on this table:
       let isNewSession = false;
 
-      // 1. Different explicit customer names (e.g. Rahul vs Priya)
-      if (prevCust && currCust && prevCust !== 'guest' && currCust !== 'guest' && prevCust !== currCust) {
-        isNewSession = true;
-      }
-      // 2. Different explicit phone numbers
-      else if (prevPhone && currPhone && prevPhone !== currPhone) {
-        isNewSession = true;
-      }
-      // 3. Previous order was paid before this order was placed
-      else if (prevPaymentTime && currTime > prevPaymentTime) {
-        isNewSession = true;
-      }
-      // 4. One order is paid and the next is unpaid (past vs active)
-      else if (isPrevPaid && !isCurrPaid) {
-        isNewSession = true;
-      }
-      // 5. Both orders are paid, but placed with a significant gap (> 45 min)
-      else if (isPrevPaid && isCurrPaid && timeDiffMinutes > 45) {
-        isNewSession = true;
-      }
-      // 6. Large gap between orders (> 90 min)
-      else if (timeDiffMinutes > 90) {
-        isNewSession = true;
+      // CRITICAL: Until the customer pays the bill, all orders for the same table belong to ONE running table bill!
+      if (!isPrevPaid && !isCurrPaid) {
+        isNewSession = false;
+      } else {
+        // 1. Different explicit customer names (e.g. Rahul vs Priya)
+        if (prevCust && currCust && prevCust !== 'guest' && currCust !== 'guest' && prevCust !== currCust) {
+          isNewSession = true;
+        }
+        // 2. Different explicit phone numbers
+        else if (prevPhone && currPhone && prevPhone !== currPhone) {
+          isNewSession = true;
+        }
+        // 3. Previous order was paid before this order was placed
+        else if (prevPaymentTime && currTime > prevPaymentTime) {
+          isNewSession = true;
+        }
+        // 4. One order is paid and the next is unpaid (past vs active)
+        else if (isPrevPaid && !isCurrPaid) {
+          isNewSession = true;
+        }
+        // 5. Both orders are paid, but placed with a significant gap (> 45 min)
+        else if (isPrevPaid && isCurrPaid && timeDiffMinutes > 45) {
+          isNewSession = true;
+        }
+        // 6. Large gap between orders (> 90 min)
+        else if (timeDiffMinutes > 90) {
+          isNewSession = true;
+        }
       }
 
       if (isNewSession) {
@@ -755,6 +775,7 @@ export default function PosWorkspace() {
   const [reservationEdit, setReservationEdit] = useState(null);
   const [staffRoleFilter, setStaffRoleFilter] = useState('ALL');
   const [passwordTargetUser, setPasswordTargetUser] = useState(null);
+  const [editingStaff, setEditingStaff] = useState(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -802,6 +823,8 @@ export default function PosWorkspace() {
         addToast(`New booking: ${payload?.bookingId || ''} (${payload?.customerName || 'Guest'}, ${tableTitle(payload)})`, 'info');
       } else if (type === 'TABLE_STATUS_UPDATED' && payload?.status === 'RESERVED') {
         addToast(`${tableTitle(payload?.table || payload)} is now RESERVED for ${payload?.customerName || 'guest'} (10m before arrival)`, 'warning');
+      } else if (type === 'TABLE_PAYMENT_COMPLETED') {
+        addToast(`Table ${payload?.tableNumber ? 'A' + payload.tableNumber : ''} bill payment confirmed!`, 'success');
       }
       load(true);
     });
@@ -881,6 +904,18 @@ export default function PosWorkspace() {
   const dashboardPrep = dashboardActive.filter(o => !['READY', 'READY_FOR_PICKUP', 'PENDING_CONFIRMATION'].includes(o.status));
   const dashboardReady = dashboardActive.filter(o => ['READY', 'READY_FOR_PICKUP'].includes(o.status));
 
+  const dashboardSessions = useMemo(() => {
+    return groupOrdersIntoSessions(dashboardOrders, data.tables, paidIds, dashboardDate, data.payments);
+  }, [dashboardOrders, data.tables, paidIds, dashboardDate, data.payments]);
+
+  const dashboardActiveSessions = useMemo(() => {
+    return dashboardSessions.filter(s => !s.isPaid && !s.isCancelled && !s.isClosed && (s.hasNewItems || s.hasPreparingItems || s.hasReadyItems || !s.hasDeliveredItems));
+  }, [dashboardSessions]);
+
+  const dashboardUnpaidSessions = useMemo(() => {
+    return dashboardSessions.filter(s => !s.isCancelled && !s.isPaid && s.balanceDue > 0);
+  }, [dashboardSessions]);
+
   const run = async (fn, success) => {
     setBusy(true);
     try {
@@ -898,7 +933,43 @@ export default function PosWorkspace() {
 
   const close = () => { setDialog(null); setSelected(null); setReservationEdit(null); };
   const openOrder = order => { setSelected(order); setDialog('order'); };
-  const pay = order => { setSelected(order); setDialog('payment'); };
+  const pay = order => {
+    if (!order) return;
+    if (order.type === 'TABLE_SESSION') {
+      setSelected(order);
+      setDialog('payment');
+      return;
+    }
+    // If order belongs to a table, bundle ALL non-cancelled orders of that table into a unified TABLE_SESSION
+    if (order.tableId || order.tableNumber) {
+      const tblOrders = data.orders.filter(o =>
+        (o.tableId === order.tableId || (order.tableNumber && o.tableNumber === order.tableNumber)) &&
+        !['CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(o.status)
+      );
+      const tbl = data.tables?.find(t => t.tableId === order.tableId || t.tableNumber === order.tableNumber);
+      const unpaidOrders = tblOrders.filter(o => !paidIds.has(o.orderId));
+      const targetOrders = unpaidOrders.length > 0 ? unpaidOrders : tblOrders;
+      const sessionObj = {
+        type: 'TABLE_SESSION',
+        sessionId: `SES-T${order.tableNumber || tbl?.tableNumber || '1'}`,
+        tableId: order.tableId || tbl?.tableId,
+        tableNumber: order.tableNumber || tbl?.tableNumber,
+        tableName: tbl ? tableTitle(tbl) : `Table ${order.tableNumber}`,
+        customerName: tbl?.currentCustomerName || order.customerName || tblOrders[0]?.customerName,
+        customerPhone: tblOrders[0]?.customerPhone,
+        orders: targetOrders,
+        items: targetOrders.flatMap(o => o.items || []),
+        subtotal: targetOrders.reduce((s, o) => s + Number(o.subtotal || 0), 0),
+        tax: targetOrders.reduce((s, o) => s + Number(o.tax || 0), 0),
+        total: targetOrders.reduce((s, o) => s + Number(o.total || 0), 0),
+      };
+      setSelected(sessionObj);
+      setDialog('payment');
+      return;
+    }
+    setSelected(order);
+    setDialog('payment');
+  };
   const newOrder = table => { setSelected(table?.tableId ? table : null); setDialog('new-order'); };
   const handleAddItems = session => {
     newOrder(session.tableInfo || { tableId: session.tableId, tableNumber: session.tableNumber });
@@ -1130,7 +1201,7 @@ export default function PosWorkspace() {
             <div className="pos-heading">
               <div>
                 <h1>Good {now.getHours() < 12 ? 'morning' : now.getHours() < 17 ? 'afternoon' : 'evening'}, {currentUser?.name?.split(' ')[0]} <span style={{ fontSize: 19 }}>☀</span></h1>
-                <p>Everything you need for a smooth service, all in one place.</p>
+              
               </div>
               <div className="pos-heading-actions">
                 <div className="pos-clock">
@@ -1155,7 +1226,7 @@ export default function PosWorkspace() {
                     <div className="pos-metrics">
                       {[
                         [dashboardDate === today() ? "Today's earnings" : dashboardDate === yesterday() ? "Yesterday's earnings" : dashboardDate ? `Earnings (${shortDate(dashboardDate)})` : "All-time earnings", money(earning), CreditCard, dashboardDate === today() ? "Recorded payments today" : dashboardDate ? `Recorded on ${shortDate(dashboardDate)}` : "All recorded payments"],
-                        ['In progress', dashboardPrep.length, Timer, dashboardDate ? `Preparing (${shortDate(dashboardDate)})` : 'Orders being prepared'],
+                        ['In progress', dashboardActiveSessions.length, Timer, dashboardDate ? `Preparing (${shortDate(dashboardDate)})` : 'Orders being prepared'],
                         ['Ready to serve', dashboardReady.length, Check, 'Fresh from the kitchen'],
                         [dashboardDate === today() ? "Completed today" : dashboardDate === yesterday() ? "Completed yesterday" : dashboardDate ? `Completed (${shortDate(dashboardDate)})` : "All completed", dashboardCompleted.length, ClipboardCheck, dashboardDate ? `Orders served on ${shortDate(dashboardDate)}` : 'Orders served']
                       ].map(([title, value, Icon, sub]) => (
@@ -1170,12 +1241,12 @@ export default function PosWorkspace() {
                     <div className="pos-panels">
                       <section className="pos-panel">
                         <div className="pos-panel-header">
-                          <h2>In progress {dashboardActive.length > 0 && <span className="pos-count">{dashboardActive.length}</span>}</h2>
+                          <h2>In progress {dashboardActiveSessions.length > 0 && <span className="pos-count">{dashboardActiveSessions.length}</span>}</h2>
                           <Link className="pos-text-link" to="/pos/orders">View all <ArrowUpRight size={11} /></Link>
                         </div>
                         <div className="pos-panel-content">
-                          {dashboardActive.length ? dashboardActive.slice(0, 3).map(o => (
-                            <OrderCard key={o.orderId} order={o} paid={paidIds.has(o.orderId)} onDetails={openOrder} onPay={pay} />
+                          {dashboardActiveSessions.length ? dashboardActiveSessions.slice(0, 3).map(s => (
+                            <OrderCard key={s.sessionId} order={s} paid={s.isPaid} onDetails={openOrder} onPay={pay} />
                           )) : (
                             <Empty title="No orders in progress">
                               New orders will appear here as soon as they are placed.<br />
@@ -1187,12 +1258,12 @@ export default function PosWorkspace() {
 
                       <section className="pos-panel">
                         <div className="pos-panel-header">
-                          <h2>Waiting for payment {unpaid.length > 0 && <span className="pos-count">{unpaid.length}</span>}</h2>
-                          <span style={{ fontSize: 10, color: 'var(--p-muted)' }}>{money(unpaid.reduce((n, o) => n + Number(o.total), 0))}</span>
+                          <h2>Waiting for payment {dashboardUnpaidSessions.length > 0 && <span className="pos-count">{dashboardUnpaidSessions.length}</span>}</h2>
+                          <span style={{ fontSize: 10, color: 'var(--p-muted)' }}>{money(dashboardUnpaidSessions.reduce((n, s) => n + Number(s.balanceDue ?? s.grandTotal ?? s.total ?? 0), 0))}</span>
                         </div>
                         <div className="pos-panel-content">
-                          {unpaid.length ? unpaid.slice(0, 3).map(o => (
-                            <OrderCard key={o.orderId} order={o} onDetails={openOrder} onPay={pay} />
+                          {dashboardUnpaidSessions.length ? dashboardUnpaidSessions.slice(0, 3).map(s => (
+                            <OrderCard key={s.sessionId} order={s} onDetails={openOrder} onPay={pay} />
                           )) : (
                             <Empty icon={CreditCard} title="All caught up">Unpaid orders will appear here so you can take care of the bill.</Empty>
                           )}
@@ -1990,15 +2061,26 @@ export default function PosWorkspace() {
 
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                   {(isSelf || currentUser?.role === 'SUPER_ADMIN' || (currentUser?.role === 'MANAGER' && !['SUPER_ADMIN', 'MANAGER'].includes(member.role))) && (
-                                    <button
-                                      type="button"
-                                      className="pos-button small"
-                                      onClick={() => setPasswordTargetUser(member)}
-                                      title={`Change password for ${member.name}`}
-                                      style={{ height: 26, fontSize: 10, padding: '0 8px', gap: 4 }}
-                                    >
-                                      <KeyRound size={11} /> Password
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="pos-button small"
+                                        onClick={() => setEditingStaff(member)}
+                                        title={`Edit details for ${member.name}`}
+                                        style={{ height: 26, fontSize: 10, padding: '0 8px', gap: 4 }}
+                                      >
+                                        <Pencil size={11} /> Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="pos-button small"
+                                        onClick={() => setPasswordTargetUser(member)}
+                                        title={`Change password for ${member.name}`}
+                                        style={{ height: 26, fontSize: 10, padding: '0 8px', gap: 4 }}
+                                      >
+                                        <KeyRound size={11} /> Password
+                                      </button>
+                                    </>
                                   )}
                                   {!isSelf && (currentUser?.role === 'SUPER_ADMIN' || (currentUser?.role === 'MANAGER' && !['SUPER_ADMIN', 'MANAGER'].includes(member.role))) && (
                                     <button
@@ -2204,6 +2286,20 @@ export default function PosWorkspace() {
             onSuccess={(msg) => {
               setPasswordTargetUser(null);
               addToast(msg, 'success');
+            }}
+          />
+        )}
+
+        {editingStaff && (
+          <EditStaffModal
+            staff={editingStaff}
+            currentUser={currentUser}
+            restaurants={data.allRestaurants.length ? data.allRestaurants : (data.restaurant ? [data.restaurant] : [])}
+            onClose={() => setEditingStaff(null)}
+            onSuccess={async (msg) => {
+              setEditingStaff(null);
+              addToast(msg, 'success');
+              await load(true);
             }}
           />
         )}
@@ -4145,8 +4241,20 @@ function OrderDetails({ order, paid, payments, restaurant, onClose, onPay, onUpd
             Mark collected
           </button>
         )}
-
-        <SendBillPanel order={order} restaurant={restaurant} paid={paid} />
+        {order?.source === 'DINE_IN_QR' && !['DELIVERED', 'PICKED_UP', 'CANCELLED', 'CONFIRMATION_TIMEOUT'].includes(order?.status) && (!isSession || order.orders.length <= 1) && (
+          <button
+            className="pos-button primary full"
+            style={{ marginTop: 10 }}
+            disabled={busy}
+            onClick={async () => {
+              const targetId = order.orderId || order.orders?.[0]?.orderId;
+              await run(() => api.updateOrderStatus(targetId, 'DELIVERED'), 'Order marked as delivered');
+              onUpdated && onUpdated();
+            }}
+          >
+            <Check size={13} style={{ display: 'inline', marginRight: 4 }} /> Mark delivered
+          </button>
+        )}
       </div>
       <div className="pos-modal-footer">
         {!isSession && (
@@ -4414,7 +4522,8 @@ function PaymentDialog({ order, restaurant, onClose, onPaid }) {
         });
       }
       if (order?.tableId) {
-        try { await api.updateTableStatus(order.tableId, 'CLEANING'); } catch { }
+        try { await api.updateTableStatus(order.tableId, 'WAITING_FOR_CLEANING'); } catch { }
+        try { await api.closeTableSession(order.tableId); } catch { }
       }
       setPaidMethod(method);
       setPaid(true);
@@ -4712,11 +4821,11 @@ function TableDialog({ restaurant, table, orders, reservations, onClose, busy, r
             <Check size={14} /> Mark table available
           </button>
         )}
-        {orders.length > 1 && orders.some(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED') && (
+        {orders.some(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED') && (
           <div style={{ margin: '8px 0 12px', padding: '10px 12px', background: 'var(--p-blue-soft)', border: '1px solid var(--p-border)', borderRadius: 7, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div>
-              <strong style={{ fontSize: 11, color: 'var(--p-blue)' }}>Running Session Total: {money(orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').reduce((s, o) => s + Number(o.total || 0), 0))}</strong>
-              <small style={{ display: 'block', fontSize: 9, color: 'var(--p-muted)' }}>{orders.filter(o => !paidIds?.has(o.orderId)).length} unpaid orders on this table</small>
+              <strong style={{ fontSize: 11, color: 'var(--p-blue)' }}>Running Table Total: {money(orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').reduce((s, o) => s + Number(o.total || 0), 0))}</strong>
+              <small style={{ display: 'block', fontSize: 9, color: 'var(--p-muted)' }}>{orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').length} unpaid {orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED').length === 1 ? 'order' : 'orders'} on this table</small>
             </div>
             <button
               className="pos-button small primary"
@@ -4727,6 +4836,7 @@ function TableDialog({ restaurant, table, orders, reservations, onClose, busy, r
                 tableNumber: table.tableNumber,
                 tableName: tableTitle(table),
                 customerName: table.currentCustomerName || orders[0]?.customerName,
+                customerPhone: orders[0]?.customerPhone,
                 orders: orders.filter(o => !paidIds?.has(o.orderId) && o.status !== 'CANCELLED'),
                 items: orders.flatMap(o => o.items || []),
                 subtotal: orders.reduce((s, o) => s + Number(o.subtotal || 0), 0),
@@ -4748,11 +4858,6 @@ function TableDialog({ restaurant, table, orders, reservations, onClose, busy, r
                   <small>{label(o.status)} · {o.items.length} items {isPaid ? '· Paid' : '· Payment pending'}</small>
                 </div>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  {!isPaid && o.status !== 'CANCELLED' && onPay && (
-                    <button className="pos-button small primary" onClick={() => onPay(o)}>
-                      Pay bill
-                    </button>
-                  )}
                   <button className="pos-button small" onClick={() => onOrder(o)}>
                     {money(o.total)} <ArrowUpRight size={11} />
                   </button>
@@ -5636,6 +5741,247 @@ function StaffPasswordModal({ user, isSelf, currentUser, onClose, onSuccess }) {
           >
             {busy ? <RefreshCw size={14} className="pos-spin" /> : <KeyRound size={14} />}
             <span>Save Password</span>
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+
+function EditStaffModal({ staff, currentUser, restaurants = [], onClose, onSuccess }) {
+  const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
+  const isSelf = staff?.userId === currentUser?.userId;
+  const canChangeRole = !isSelf && (isSuperAdmin || (currentUser?.role === 'MANAGER' && !['SUPER_ADMIN', 'MANAGER'].includes(staff?.role)));
+
+  const [form, setForm] = useState({
+    name: staff?.name || '',
+    email: staff?.email || '',
+    phone: staff?.phone || '',
+    role: staff?.role || 'WAITER',
+    status: staff?.status || 'ACTIVE',
+    restaurantId: staff?.restaurantId || (restaurants[0]?.restaurantId || '')
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const roleDefinitions = [
+    {
+      id: 'RECEPTIONIST',
+      title: 'Receptionist',
+      desc: 'Front desk, table assignment, reservations & customer billing',
+      icon: <UserCheck size={18} />
+    },
+    {
+      id: 'KITCHEN',
+      title: 'Kitchen Staff',
+      desc: 'Live KDS ticket display, order prep & menu availability pass',
+      icon: <ChefHat size={18} />
+    },
+    {
+      id: 'WAITER',
+      title: 'Floor Waiter',
+      desc: 'Dine-in table orders, ready food alerts & customer assistance',
+      icon: <HandPlatter size={18} />
+    },
+    ...(isSuperAdmin ? [{
+      id: 'MANAGER',
+      title: 'Hotel Manager',
+      desc: 'Full operational control over menus, orders, tables & staffing',
+      icon: <ShieldCheck size={18} />
+    }] : [])
+  ];
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!form.name.trim() || !form.email.trim()) {
+      setError('Name and email are required.');
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+    try {
+      await api.updateStaffUser(staff.userId, {
+        name: form.name.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim() || null,
+        role: canChangeRole ? form.role : staff.role,
+        status: form.status,
+        restaurantId: isSuperAdmin && form.restaurantId ? form.restaurantId : undefined
+      });
+      onSuccess(`Staff member "${form.name}" updated successfully!`);
+      onClose();
+    } catch (err) {
+      setError(err.message || 'Failed to update staff member.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`Edit Staff: ${staff.name}`} wide={true} onClose={onClose}>
+      <form onSubmit={handleSubmit} style={{ padding: '24px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 16, borderBottom: '1px solid var(--p-border)', marginBottom: 18 }}>
+          <div style={{ width: 44, height: 44, borderRadius: 12, background: 'linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%)', color: '#2563eb', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Pencil size={20} />
+          </div>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700 }}>
+              Edit Profile & Station Credentials {staff.employeeCode && <span style={{ fontFamily: 'monospace', fontSize: 11, background: '#0f172a', color: '#38bdf8', padding: '2px 6px', borderRadius: 4, marginLeft: 6 }}>{staff.employeeCode}</span>}
+            </h3>
+            <p style={{ margin: '3px 0 0', fontSize: 11, color: 'var(--p-muted)', lineHeight: 1.4 }}>
+              Update name, email contact, station assignment, or account status.
+            </p>
+          </div>
+        </div>
+
+        {error && (
+          <div className="pos-error" style={{ marginBottom: 16 }} role="alert">
+            <AlertCircle size={15} /> {error}
+          </div>
+        )}
+
+        {isSuperAdmin && restaurants.length > 1 && (
+          <label className="pos-field" style={{ marginBottom: 14 }}>
+            <span>Target Hotel Outlet</span>
+            <div style={{ position: 'relative' }}>
+              <Building2 size={15} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--p-muted)', pointerEvents: 'none' }} />
+              <select
+                className="pos-select"
+                value={form.restaurantId}
+                onChange={e => setForm({ ...form, restaurantId: e.target.value })}
+                style={{ width: '100%', height: 40, paddingLeft: 34, fontWeight: 600 }}
+              >
+                {restaurants.map(r => (
+                  <option key={r.restaurantId} value={r.restaurantId}>
+                    🏨 {r.name} [{r.restaurantCode || 'RST-100'}] {r.address ? `— ${r.address.split(',')[0]}` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </label>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14, marginBottom: 14 }}>
+          <label className="pos-field">
+            <span>Full Name *</span>
+            <div style={{ position: 'relative' }}>
+              <User size={15} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--p-muted)', pointerEvents: 'none' }} />
+              <input
+                className="pos-input"
+                style={{ paddingLeft: 34 }}
+                value={form.name}
+                onChange={e => setForm({ ...form, name: e.target.value })}
+                placeholder="e.g. Vishal Verma"
+                required
+                maxLength={150}
+              />
+            </div>
+          </label>
+
+          <label className="pos-field">
+            <span>Login Email Address *</span>
+            <div style={{ position: 'relative' }}>
+              <Mail size={15} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--p-muted)', pointerEvents: 'none' }} />
+              <input
+                type="email"
+                className="pos-input"
+                style={{ paddingLeft: 34 }}
+                value={form.email}
+                onChange={e => setForm({ ...form, email: e.target.value })}
+                placeholder="e.g. vishal@bistrobloom.com"
+                required
+                maxLength={255}
+              />
+            </div>
+          </label>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14, marginBottom: 18 }}>
+          <label className="pos-field">
+            <span>Mobile Phone Number <small style={{ color: 'var(--p-muted)' }}>(Optional)</small></span>
+            <div style={{ position: 'relative' }}>
+              <Phone size={15} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--p-muted)', pointerEvents: 'none' }} />
+              <input
+                type="tel"
+                className="pos-input"
+                style={{ paddingLeft: 34 }}
+                value={form.phone}
+                onChange={e => setForm({ ...form, phone: e.target.value })}
+                placeholder="+91 98765 43210"
+                maxLength={30}
+              />
+            </div>
+          </label>
+
+          <label className="pos-field">
+            <span>Account Status</span>
+            <select
+              className="pos-select"
+              value={form.status}
+              onChange={e => setForm({ ...form, status: e.target.value })}
+              style={{ width: '100%', height: 40, fontWeight: 600 }}
+            >
+              <option value="ACTIVE">🟢 ACTIVE (Access Enabled)</option>
+              <option value="INACTIVE">🔴 INACTIVE (Access Suspended)</option>
+            </select>
+          </label>
+        </div>
+
+        {canChangeRole && (
+          <div style={{ marginBottom: 20 }}>
+            <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--p-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+              Station / Role Assignment *
+            </span>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+              {roleDefinitions.map(r => {
+                const isSelected = form.role === r.id;
+                return (
+                  <div
+                    key={r.id}
+                    onClick={() => setForm({ ...form, role: r.id })}
+                    style={{
+                      border: `1.5px solid ${isSelected ? '#3b82f6' : 'var(--p-border)'}`,
+                      background: isSelected ? 'rgba(59, 130, 246, 0.05)' : 'var(--p-card)',
+                      borderRadius: 10,
+                      padding: '12px 14px',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      position: 'relative'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                      <div style={{ color: isSelected ? '#2563eb' : 'var(--p-muted)' }}>
+                        {r.icon}
+                      </div>
+                      {isSelected && <Check size={14} style={{ color: '#2563eb', strokeWidth: 3 }} />}
+                    </div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--p-text)' }}>
+                      {r.title}
+                    </div>
+                    <div style={{ fontSize: 10, color: 'var(--p-muted)', marginTop: 2, lineHeight: 1.3 }}>
+                      {r.desc}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="pos-modal-footer" style={{ padding: '16px 0 0', display: 'flex', gap: 10, justifyContent: 'flex-end', borderTop: '1px solid var(--p-border)', marginTop: 20 }}>
+          <button type="button" className="pos-button" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="pos-button primary"
+            disabled={busy || !form.name.trim() || !form.email.trim()}
+            style={{ background: 'linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%)', color: '#fff', border: 0, minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            {busy ? <RefreshCw className="pos-spin" size={14} /> : <Pencil size={14} />}
+            {busy ? 'Saving…' : 'Save Changes'}
           </button>
         </div>
       </form>
