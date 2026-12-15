@@ -227,6 +227,24 @@ public class RestaurantsController : ControllerBase
         var byCode = await _db.Restaurants.FirstOrDefaultAsync(r => r.RestaurantCode == cleanCode);
         if (byCode != null) return Ok(byCode);
 
+        // Support lookup by restaurant name or slug: e.g. "nacl" or "bistro-bloom"
+        var rawId = id.Trim();
+        var normalizedSlug = rawId.ToLowerInvariant().Replace("-", " ");
+        var normalizedCompact = rawId.ToLowerInvariant().Replace("-", "").Replace(" ", "").Replace("&", "and");
+
+        var allRestaurants = await _db.Restaurants.Where(r => r.Status == "ACTIVE").ToListAsync();
+        var byName = allRestaurants.FirstOrDefault(r =>
+            string.Equals(r.RestaurantCode, rawId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.Name, rawId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.Name.Replace("&", "and").Replace(" ", ""), normalizedCompact, StringComparison.OrdinalIgnoreCase) ||
+            r.Name.ToLowerInvariant().Contains(normalizedSlug) ||
+            (!string.IsNullOrWhiteSpace(r.Settings) && (
+                r.Settings.Contains($"\"subdomain\":\"{rawId}\"", StringComparison.OrdinalIgnoreCase) ||
+                r.Settings.Contains($"\"customDomain\":\"{rawId}\"", StringComparison.OrdinalIgnoreCase)
+            ))
+        );
+        if (byName != null) return Ok(byName);
+
         var fallback = await _db.Restaurants.FirstOrDefaultAsync(r => r.Status == "ACTIVE");
         if (fallback != null) return Ok(fallback);
         return NotFound();
@@ -245,6 +263,7 @@ public class RestaurantsController : ControllerBase
         if (!string.IsNullOrWhiteSpace(dto.Phone)) restaurant.Phone = dto.Phone.Trim();
         if (!string.IsNullOrWhiteSpace(dto.Email)) restaurant.Email = dto.Email.Trim();
         if (!string.IsNullOrWhiteSpace(dto.Address)) restaurant.Address = dto.Address.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.Logo)) restaurant.Logo = dto.Logo.Trim();
 
         restaurant.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync();
@@ -382,21 +401,23 @@ public class TablesController : ControllerBase
 {
     private readonly ITableService _tables;
     private readonly ITenantContext _tenant;
+    private readonly RestaurantDbContext _db;
 
-    public TablesController(ITableService tables, ITenantContext tenant)
+    public TablesController(ITableService tables, ITenantContext tenant, RestaurantDbContext db)
     {
         _tables = tables;
         _tenant = tenant;
+        _db = db;
     }
 
     [HttpGet]
-    public async Task<IActionResult> GetTables([FromQuery] Guid? restaurantId)
+    public async Task<IActionResult> GetTables([FromQuery] string? restaurantId)
     {
-        var targetId = (restaurantId.HasValue && restaurantId.Value != Guid.Empty)
-            ? restaurantId.Value
+        var targetId = !string.IsNullOrWhiteSpace(restaurantId)
+            ? await UserProvisioning.ResolveRestaurantIdAsync(_db, restaurantId)
             : (_tenant.RestaurantId.HasValue && _tenant.RestaurantId.Value != Guid.Empty
                 ? _tenant.RestaurantId.Value
-                : Guid.Empty);
+                : UserProvisioning.DefaultRestaurantId);
         var list = await _tables.GetTablesAsync(targetId);
         if (User.Identity?.IsAuthenticated != true || User.IsInRole(UserRoles.Customer))
             list = list.Select(t => t with { CurrentCustomerName = null, AssignedWaiterId = null, AssignedWaiterName = null, QrIdentifier = "" }).ToList();
@@ -562,11 +583,15 @@ public class MenuController : ControllerBase
     }
 
     [HttpGet("categories")]
-    public async Task<IActionResult> GetCategories([FromQuery] Guid? restaurantId)
+    public async Task<IActionResult> GetCategories([FromQuery] string? restaurantId)
     {
-        var targetId = (restaurantId.HasValue && restaurantId.Value != Guid.Empty)
-            ? restaurantId.Value
-            : UserProvisioning.DefaultRestaurantId;
+        var targetId = await UserProvisioning.ResolveRestaurantIdAsync(_db, restaurantId);
+
+        if (!await _db.MenuCategories.AnyAsync(c => c.RestaurantId == targetId))
+        {
+            var fallback = await _db.Restaurants.Where(r => r.Status == "ACTIVE").Select(r => (Guid?)r.RestaurantId).FirstOrDefaultAsync();
+            if (fallback.HasValue) targetId = fallback.Value;
+        }
 
         var categories = await _db.MenuCategories
             .Where(c => c.RestaurantId == targetId && c.Status == "ACTIVE")
@@ -667,11 +692,15 @@ public class MenuController : ControllerBase
     }
 
     [HttpGet("items")]
-    public async Task<IActionResult> GetMenuItems([FromQuery] Guid? restaurantId, [FromQuery] Guid? categoryId, [FromQuery] string? vegFilter)
+    public async Task<IActionResult> GetMenuItems([FromQuery] string? restaurantId, [FromQuery] Guid? categoryId, [FromQuery] string? vegFilter)
     {
-        var targetId = (restaurantId.HasValue && restaurantId.Value != Guid.Empty)
-            ? restaurantId.Value
-            : UserProvisioning.DefaultRestaurantId;
+        var targetId = await UserProvisioning.ResolveRestaurantIdAsync(_db, restaurantId);
+
+        if (!await _db.MenuItems.AnyAsync(m => m.RestaurantId == targetId))
+        {
+            var fallback = await _db.Restaurants.Where(r => r.Status == "ACTIVE").Select(r => (Guid?)r.RestaurantId).FirstOrDefaultAsync();
+            if (fallback.HasValue) targetId = fallback.Value;
+        }
 
         var query = _db.MenuItems.Include(m => m.Category).Where(m => m.RestaurantId == targetId);
 
@@ -873,16 +902,19 @@ public class OrdersController : ControllerBase
 public class ReservationsController : ControllerBase
 {
     private readonly IReservationService _reservations;
+    private readonly RestaurantDbContext _db;
 
-    public ReservationsController(IReservationService reservations)
+    public ReservationsController(IReservationService reservations, RestaurantDbContext db)
     {
         _reservations = reservations;
+        _db = db;
     }
 
     [HttpGet("availability")]
-    public async Task<IActionResult> CheckAvailability([FromQuery] Guid restaurantId, [FromQuery] DateOnly date, [FromQuery] int guestCount)
+    public async Task<IActionResult> CheckAvailability([FromQuery] string restaurantId, [FromQuery] DateOnly date, [FromQuery] int guestCount)
     {
-        var slots = await _reservations.GetAvailabilityAsync(restaurantId, date, guestCount);
+        var targetId = await UserProvisioning.ResolveRestaurantIdAsync(_db, restaurantId);
+        var slots = await _reservations.GetAvailabilityAsync(targetId, date, guestCount);
         return Ok(slots);
     }
 
@@ -1265,7 +1297,7 @@ public class UsersController : ControllerBase
         }
 
         var users = await query.ToListAsync();
-        var dtos = users.Select(u => new UserDto(u.UserId, u.RestaurantId, u.Name, u.Email, u.Phone, u.Role, u.Status)).ToList();
+        var dtos = users.Select(u => new UserDto(u.UserId, u.RestaurantId, u.Name, u.Email, u.Phone, u.Role, u.Status, u.EmployeeCode)).ToList();
         return Ok(dtos);
     }
 
@@ -1282,10 +1314,12 @@ public class UsersController : ControllerBase
                 u.UserId,
                 u.RestaurantId,
                 RestaurantName = u.Restaurant != null ? u.Restaurant.Name : "Unassigned",
+                RestaurantCode = u.Restaurant != null ? u.Restaurant.RestaurantCode : null,
                 u.Name,
                 u.Email,
                 u.Phone,
                 u.Role,
+                u.EmployeeCode,
                 u.Status,
                 u.CreatedAt
             })
@@ -1338,6 +1372,7 @@ public class UsersController : ControllerBase
             return Forbid();
         }
 
+        var empCode = await AuthService.GenerateEmployeeCodeAsync(_db, role);
         var user = new User
         {
             RestaurantId = targetRestaurantId,
@@ -1345,6 +1380,7 @@ public class UsersController : ControllerBase
             Email = normalizedEmail,
             Phone = dto.Phone?.Trim(),
             Role = role,
+            EmployeeCode = empCode,
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
             Status = "ACTIVE",
             EmailVerified = true,
@@ -1354,9 +1390,9 @@ public class UsersController : ControllerBase
 
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
-        await _audit.LogAsync(targetRestaurantId, _tenant.CurrentUserId, _tenant.CurrentRole, "STAFF_CREATED", "users", new { user.UserId, user.Role });
+        await _audit.LogAsync(targetRestaurantId, _tenant.CurrentUserId, _tenant.CurrentRole, "STAFF_CREATED", "users", new { user.UserId, user.Role, user.EmployeeCode });
 
-        return Ok(new UserDto(user.UserId, user.RestaurantId, user.Name, user.Email, user.Phone, user.Role, user.Status));
+        return Ok(new UserDto(user.UserId, user.RestaurantId, user.Name, user.Email, user.Phone, user.Role, user.Status, user.EmployeeCode));
     }
 
     [Authorize(Roles = $"{UserRoles.SuperAdmin},{UserRoles.Manager}")]
@@ -1398,6 +1434,21 @@ public class UsersController : ControllerBase
             var nextStatus = dto.Status.Trim().ToUpperInvariant();
             if (nextStatus is "ACTIVE" or "INACTIVE") user.Status = nextStatus;
         }
+        if (!string.IsNullOrWhiteSpace(dto.Role))
+        {
+            var nextRole = dto.Role.Trim().ToUpperInvariant();
+            if (nextRole is UserRoles.Manager or UserRoles.Receptionist or UserRoles.Kitchen or UserRoles.Waiter)
+            {
+                if (nextRole == UserRoles.Manager && !User.IsInRole(UserRoles.SuperAdmin))
+                {
+                    // Manager cannot promote to Manager
+                }
+                else
+                {
+                    user.Role = nextRole;
+                }
+            }
+        }
         if (User.IsInRole(UserRoles.SuperAdmin) && dto.RestaurantId.HasValue && dto.RestaurantId.Value != Guid.Empty)
         {
             user.RestaurantId = dto.RestaurantId.Value;
@@ -1407,7 +1458,7 @@ public class UsersController : ControllerBase
         await _db.SaveChangesAsync();
         await _audit.LogAsync(user.RestaurantId, _tenant.CurrentUserId, _tenant.CurrentRole, "STAFF_UPDATED", "users", new { user.UserId, user.Role });
 
-        return Ok(new UserDto(user.UserId, user.RestaurantId, user.Name, user.Email, user.Phone, user.Role, user.Status));
+        return Ok(new UserDto(user.UserId, user.RestaurantId, user.Name, user.Email, user.Phone, user.Role, user.Status, user.EmployeeCode));
     }
 
     [Authorize(Roles = $"{UserRoles.SuperAdmin},{UserRoles.Manager}")]

@@ -188,6 +188,17 @@ public class TableService : ITableService
         {
             table.CurrentCustomerName = null;
             table.AssignedWaiterId = null;
+
+            // Automatically close all active dining sessions when table becomes AVAILABLE
+            var activeSessions = await _db.DiningSessions
+                .Where(s => s.TableId == table.TableId && s.Status == "ACTIVE")
+                .ToListAsync();
+            foreach (var s in activeSessions)
+            {
+                s.Status = "CLOSED";
+                s.ClosedAt = DateTime.UtcNow;
+            }
+
             var activeRes = await _db.Reservations
                 .Where(r => r.TableId == table.TableId && (r.Status == ReservationStatuses.Seated || r.Status == ReservationStatuses.Arrived))
                 .ToListAsync();
@@ -364,6 +375,41 @@ public class TableService : ITableService
         var table = await _db.Tables.FindAsync(tableId);
         if (table == null) return null;
 
+        // 1. If table has no active unpaid orders and is marked AVAILABLE, close lingering previous sessions
+        var activeTableOrders = await _db.Orders
+            .Where(o => o.TableId == tableId && o.Status != OrderStatuses.Cancelled)
+            .ToListAsync();
+
+        bool hasUnpaidOrders = false;
+        if (activeTableOrders.Any())
+        {
+            var ordIds = activeTableOrders.Select(o => o.OrderId).ToList();
+            var paids = await _db.Payments
+                .Where(p => p.OrderId.HasValue && ordIds.Contains(p.OrderId.Value) && p.Status == PaymentStatuses.Paid)
+                .ToListAsync();
+            var paidSums = paids.GroupBy(p => p.OrderId!.Value).ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+            hasUnpaidOrders = activeTableOrders.Any(o => (paidSums.TryGetValue(o.OrderId, out var pAmt) ? pAmt : 0m) < (o.Total - 0.05m));
+        }
+
+        if (table.Status == TableStatuses.Available && !hasUnpaidOrders)
+        {
+            var lingeringSessions = await _db.DiningSessions
+                .Where(s => s.TableId == tableId && s.Status == "ACTIVE")
+                .ToListAsync();
+            foreach (var ls in lingeringSessions)
+            {
+                ls.Status = "CLOSED";
+                ls.ClosedAt = DateTime.UtcNow;
+            }
+            if (lingeringSessions.Any()) await _db.SaveChangesAsync();
+        }
+        else if (hasUnpaidOrders && table.Status == TableStatuses.Available)
+        {
+            // Auto-heal table status to OCCUPIED if there are active unpaid orders
+            table.Status = TableStatuses.Occupied;
+            await _db.SaveChangesAsync();
+        }
+
         DiningSession? session = null;
         try
         {
@@ -372,20 +418,44 @@ public class TableService : ITableService
                 .OrderByDescending(s => s.CreatedAt)
                 .FirstOrDefaultAsync();
 
+            // Check if this existing active session's orders were already ALL paid and settled
+            if (session != null)
+            {
+                var sessionOrders = await _db.Orders
+                    .Where(o => o.TableId == tableId && (o.SessionId == session.SessionId || !o.SessionId.HasValue) && o.Status != OrderStatuses.Cancelled)
+                    .ToListAsync();
+
+                if (sessionOrders.Any())
+                {
+                    var sIds = sessionOrders.Select(o => o.OrderId).ToList();
+                    var sPayments = await _db.Payments
+                        .Where(p => p.OrderId.HasValue && sIds.Contains(p.OrderId.Value) && p.Status == PaymentStatuses.Paid)
+                        .ToListAsync();
+                    var sPaidSum = sPayments.GroupBy(p => p.OrderId!.Value).ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+
+                    bool allPaid = sessionOrders.All(o => (sPaidSum.TryGetValue(o.OrderId, out var pAmt) ? pAmt : 0m) >= (o.Total - 0.05m));
+                    if (allPaid)
+                    {
+                        // All orders for this session were settled! Close this session so next customer gets a clean table!
+                        session.Status = "CLOSED";
+                        session.ClosedAt = DateTime.UtcNow;
+                        table.Status = TableStatuses.Available;
+                        table.CurrentCustomerName = null;
+                        await _db.SaveChangesAsync();
+                        session = null;
+                    }
+                }
+            }
+
             if (session == null)
             {
-                var earliestActiveOrder = await _db.Orders
-                    .Where(o => o.TableId == tableId && o.Status != OrderStatuses.Cancelled && o.CreatedAt >= DateTime.UtcNow.AddHours(-6))
-                    .OrderBy(o => o.CreatedAt)
-                    .FirstOrDefaultAsync();
-
                 session = new DiningSession
                 {
                     RestaurantId = table.RestaurantId,
                     TableId = tableId,
                     SessionCode = $"SES-{table.TableNumber}-{DateTime.UtcNow:MMddHHmm}",
                     Status = "ACTIVE",
-                    CreatedAt = earliestActiveOrder != null ? earliestActiveOrder.CreatedAt.AddSeconds(-1) : DateTime.UtcNow
+                    CreatedAt = DateTime.UtcNow
                 };
                 _db.DiningSessions.Add(session);
                 await _db.SaveChangesAsync();
@@ -408,9 +478,8 @@ public class TableService : ITableService
         var orders = await _db.Orders
             .Include(o => o.Items)
             .Where(o => o.TableId == tableId && 
-                       (o.SessionId == session.SessionId || 
-                        o.CreatedAt >= session.CreatedAt ||
-                        (o.Status != OrderStatuses.Cancelled && o.CreatedAt >= DateTime.UtcNow.AddHours(-6))))
+                        (o.SessionId == session.SessionId || !o.SessionId.HasValue) && 
+                        o.Status != OrderStatuses.Cancelled)
             .OrderByDescending(o => o.CreatedAt)
             .ToListAsync();
 
@@ -504,14 +573,17 @@ public class TableService : ITableService
     {
         try
         {
-            var session = await _db.DiningSessions
+            var sessions = await _db.DiningSessions
                 .Where(s => s.TableId == tableId && s.Status == "ACTIVE")
-                .FirstOrDefaultAsync();
+                .ToListAsync();
 
-            if (session == null) return false;
+            if (!sessions.Any()) return false;
 
-            session.Status = "CLOSED";
-            session.ClosedAt = DateTime.UtcNow;
+            foreach (var session in sessions)
+            {
+                session.Status = "CLOSED";
+                session.ClosedAt = DateTime.UtcNow;
+            }
             await _db.SaveChangesAsync();
             return true;
         }
@@ -558,10 +630,19 @@ public class HelpRequestService : IHelpRequestService
         _db.HelpRequests.Add(helpReq);
         await _db.SaveChangesAsync();
 
-        // Customer -> Waiter: TABLE 1 IS CALLING FOR HELP (Section 7 & 47)
+        // Customer -> Waiter & Receptionist: TABLE 1 IS CALLING FOR HELP / BILL (Section 7 & 47)
         await _notifications.NotifyRoleAsync(
             request.RestaurantId,
             UserRoles.Waiter,
+            "CUSTOMER_HELP_REQUEST",
+            $"Table {tableNum} needs assistance",
+            $"TABLE {tableNum} IS CALLING FOR HELP ({helpReq.RequestType}): \"{request.Message}\"",
+            new { helpReq.RequestId, TableNumber = tableNum, request.Message, helpReq.RequestType }
+        );
+
+        await _notifications.NotifyRoleAsync(
+            request.RestaurantId,
+            UserRoles.Receptionist,
             "CUSTOMER_HELP_REQUEST",
             $"Table {tableNum} needs assistance",
             $"TABLE {tableNum} IS CALLING FOR HELP ({helpReq.RequestType}): \"{request.Message}\"",
@@ -698,6 +779,134 @@ public class HelpRequestService : IHelpRequestService
 
         req.Status = "RESOLVED";
         req.ResolvedAt = DateTime.UtcNow;
+
+        var isBillRequest = string.Equals(req.RequestType, "BILL", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(req.Message) && req.Message.Contains("bill", StringComparison.OrdinalIgnoreCase));
+
+        if (isBillRequest && req.Table != null)
+        {
+            var tableOrders = await _db.Orders
+                .Where(o => o.TableId == req.Table.TableId && o.Status != OrderStatuses.Cancelled && o.Status != OrderStatuses.ConfirmationTimeout)
+                .ToListAsync();
+
+            if (tableOrders.Any())
+            {
+                var ordIds = tableOrders.Select(o => o.OrderId).ToList();
+                var existingPayments = await _db.Payments
+                    .Where(p => p.OrderId.HasValue && ordIds.Contains(p.OrderId.Value) && p.Status == PaymentStatuses.Paid)
+                    .ToListAsync();
+                var paidSums = existingPayments.GroupBy(p => p.OrderId!.Value).ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+
+                foreach (var ord in tableOrders)
+                {
+                    var paid = paidSums.TryGetValue(ord.OrderId, out var pAmt) ? pAmt : 0m;
+                    var remaining = Math.Round(Math.Max(0, ord.Total - paid), 2);
+                    if (remaining > 0.01m)
+                    {
+                        var payment = new Payment
+                        {
+                            RestaurantId = ord.RestaurantId,
+                            OrderId = ord.OrderId,
+                            Amount = remaining,
+                            TipAmount = 0,
+                            SplitCount = 1,
+                            SplitType = "FULL",
+                            Method = "CASH",
+                            Status = PaymentStatuses.Paid,
+                            TransactionId = "TXN-WAITER-" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant(),
+                            CreatedAt = DateTime.UtcNow,
+                            UpdatedAt = DateTime.UtcNow
+                        };
+                        _db.Payments.Add(payment);
+                    }
+                }
+            }
+
+            // Close active dining session
+            var activeSession = await _db.DiningSessions
+                .Where(s => s.TableId == req.Table.TableId && s.Status == "ACTIVE")
+                .FirstOrDefaultAsync();
+            if (activeSession != null)
+            {
+                activeSession.Status = "CLOSED";
+                activeSession.ClosedAt = DateTime.UtcNow;
+            }
+
+            // Move table to WAITING_FOR_CLEANING
+            req.Table.Status = TableStatuses.WaitingForCleaning;
+            req.Table.CurrentCustomerName = null;
+            req.Table.AssignedWaiterId = null;
+            req.Table.UpdatedAt = DateTime.UtcNow;
+
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var activeRes = await _db.Reservations
+                .Where(r => r.TableId == req.Table.TableId && r.ReservationDate == today && (r.Status == ReservationStatuses.Seated || r.Status == ReservationStatuses.Arrived))
+                .ToListAsync();
+            foreach (var r in activeRes)
+            {
+                r.Status = ReservationStatuses.Completed;
+                r.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await _db.SaveChangesAsync();
+
+            // Realtime notifications for Bill Payment Settled
+            await _notifications.NotifyTableAsync(
+                req.RestaurantId,
+                req.Table.TableId,
+                "TABLE_PAYMENT_COMPLETED",
+                "Bill Paid & Confirmed",
+                $"Payment for Table A{req.Table.TableNumber} has been received and confirmed by staff.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status, IsPaid = true }
+            );
+
+            await _notifications.NotifyTableAsync(
+                req.RestaurantId,
+                req.Table.TableId,
+                "TABLE_STATUS_UPDATED",
+                "Table Status Updated",
+                $"Table status changed to {req.Table.Status}",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Receptionist,
+                "TABLE_PAYMENT_COMPLETED",
+                $"Payment Confirmed: Table A{req.Table.TableNumber}",
+                $"Waiter marked bill resolved and received payment for Table A{req.Table.TableNumber}.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Receptionist,
+                "TABLE_STATUS_CHANGED",
+                $"Table A{req.Table.TableNumber} waiting for cleaning",
+                $"Table A{req.Table.TableNumber} bill was paid and is now waiting for cleaning.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Waiter,
+                "TABLE_STATUS_CHANGED",
+                $"Table A{req.Table.TableNumber} waiting for cleaning",
+                $"Table A{req.Table.TableNumber} bill was paid and is now waiting for cleaning.",
+                new { TableId = req.Table.TableId, TableNumber = req.Table.TableNumber, Status = req.Table.Status }
+            );
+
+            await _notifications.NotifyRoleAsync(
+                req.RestaurantId,
+                UserRoles.Waiter,
+                "HELP_REQUEST_RESOLVED",
+                "Bill request resolved",
+                $"Bill request for Table A{req.Table.TableNumber} resolved and paid.",
+                new { RequestId = req.RequestId, TableId = req.Table.TableId }
+            );
+
+            return true;
+        }
 
         if (req.Table != null && (req.Table.Status == TableStatuses.Cleaning || req.Table.Status == TableStatuses.WaitingForCleaning))
         {

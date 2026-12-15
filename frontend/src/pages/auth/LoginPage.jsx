@@ -14,7 +14,10 @@ export default function LoginPage() {
   const redirect = new URLSearchParams(location.search).get('redirect');
 
   const nextPath = userRole => {
-    if (userRole === 'SUPER_ADMIN') return '/admin';
+    if (userRole === 'SUPER_ADMIN') {
+      if (redirect && redirect.startsWith('/admin')) return redirect;
+      return '/admin';
+    }
     const defaultPath = userRole === 'KITCHEN' ? '/kitchen' : userRole === 'WAITER' ? '/waiter' : ['RECEPTIONIST', 'MANAGER'].includes(userRole) ? '/pos' : '/menu';
     if (!redirect || !redirect.startsWith('/') || redirect.startsWith('//')) return defaultPath;
     const staffPath = redirect.startsWith('/pos') || redirect.startsWith('/receptionist');
@@ -51,7 +54,7 @@ export default function LoginPage() {
             {currentUser && <div className="rounded-lg border border-blue-100 bg-blue-50 p-3 mb-5 text-xs flex items-center justify-between gap-3"><span>Signed in as <b>{currentUser.name}</b> ({currentUser.role})</span><button className="font-semibold text-[#4778f5]" onClick={logout}>Sign out</button></div>}
             {message && <div role={message.error ? 'alert' : 'status'} className={`text-xs leading-relaxed rounded-lg border p-3 mb-5 ${message.error ? 'bg-red-50 border-red-100 text-red-700' : 'bg-emerald-50 border-emerald-100 text-emerald-700'}`}>{message.text}</div>}
             <form onSubmit={submit} className="space-y-4">
-              <div><label htmlFor="auth-email" className="block text-xs font-medium mb-2">Email address</label><input id="auth-email" name="email" type="email" required maxLength={255} autoComplete="email" value={form.email} onChange={change} className="auth-field" placeholder="email@restaurant.com" /></div>
+              <div><label htmlFor="auth-email" className="block text-xs font-medium mb-2">Email address or Employee Code</label><input id="auth-email" name="email" type="text" required maxLength={255} autoComplete="username" value={form.email} onChange={change} className="auth-field" placeholder="e.g. admin@bistropos.com or ADM-1000" /></div>
               <div><div className="flex items-center justify-between mb-2"><label htmlFor="auth-password" className="text-xs font-medium">Password</label></div><div className="relative"><input id="auth-password" name="password" type={showPassword ? 'text' : 'password'} required autoComplete="current-password" value={form.password} onChange={change} className="auth-field pr-11" placeholder="Enter password" /><button type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'} className="absolute right-3 top-3 text-slate-400">{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></div>
               <button type="submit" disabled={busy} className="btn-3d-blue w-full h-11 rounded-lg text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 mt-6">{busy ? 'Please wait…' : 'Sign in to POS'}{!busy && <ArrowRight size={15} />}</button>
             </form>
