@@ -1,8 +1,10 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation, Link } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate, useParams, Link } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
 import { NotificationProvider } from './context/NotificationContext';
+import { api, setActiveRestaurantId } from './services/api';
+import { getPortalContext, isCustomerWebsiteView, PORTAL_MODES } from './services/portalResolver';
 
 // Common Components
 import Navbar from './components/common/Navbar';
@@ -11,20 +13,23 @@ import CartDrawer from './components/common/CartDrawer';
 
 // Pages: HomePage is loaded eagerly for instant first contentful paint
 import HomePage from './pages/public/HomePage';
-import PublicMenuPage from './pages/public/PublicMenuPage';
-import DeliveryPage from './pages/public/DeliveryPage';
-import TakeawayPage from './pages/public/TakeawayPage';
-import BookTablePage from './pages/public/BookTablePage';
-import TrackOrderPage from './pages/public/TrackOrderPage';
-import CustomerProfilePage from './pages/public/CustomerProfilePage';
-import QrDineInPage from './pages/dineIn/QrDineInPage';
-import KitchenDashboard from './pages/kitchen/KitchenDashboard';
-import WaiterDashboard from './pages/waiter/WaiterDashboard';
-import ReceptionistDashboard from './pages/receptionist/ReceptionistDashboard';
-import LoginPage from './pages/auth/LoginPage';
-import CustomerLoginPage from './pages/auth/CustomerLoginPage';
-import PosWorkspace from './pages/pos/PosWorkspace';
-import SuperAdminDashboard from './pages/admin/SuperAdminDashboard';
+
+// Other route components are code-split & lazy-loaded on demand to reduce initial bundle size
+const PublicMenuPage = lazy(() => import('./pages/public/PublicMenuPage'));
+const DeliveryPage = lazy(() => import('./pages/public/DeliveryPage'));
+const TakeawayPage = lazy(() => import('./pages/public/TakeawayPage'));
+const BookTablePage = lazy(() => import('./pages/public/BookTablePage'));
+const TrackOrderPage = lazy(() => import('./pages/public/TrackOrderPage'));
+const CustomerProfilePage = lazy(() => import('./pages/public/CustomerProfilePage'));
+const QrDineInPage = lazy(() => import('./pages/dineIn/QrDineInPage'));
+const KitchenDashboard = lazy(() => import('./pages/kitchen/KitchenDashboard'));
+const WaiterDashboard = lazy(() => import('./pages/waiter/WaiterDashboard'));
+const ReceptionistDashboard = lazy(() => import('./pages/receptionist/ReceptionistDashboard'));
+const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
+const CustomerLoginPage = lazy(() => import('./pages/auth/CustomerLoginPage'));
+const PosWorkspace = lazy(() => import('./pages/pos/PosWorkspace'));
+const SuperAdminDashboard = lazy(() => import('./pages/admin/SuperAdminDashboard'));
+
 import PosShell from './components/pos/PosShell';
 import { Spinner } from './components/pos/PosUI';
 import './styles/website.css';
@@ -147,16 +152,77 @@ function SmartPortalRedirect() {
   }
 }
 
+function RestaurantRouteHandler() {
+  const { code } = useParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!code) return;
+    let active = true;
+    api.getRestaurant(code).then(rest => {
+      if (!active) return;
+      if (rest?.restaurantId) {
+        setActiveRestaurantId(rest.restaurantId);
+        const prefix = `/r/${code}`;
+        const subPath = location.pathname.startsWith(prefix) ? location.pathname.slice(prefix.length) : '';
+        const target = subPath || '/';
+        navigate(`${target}?r=${encodeURIComponent(rest.restaurantCode || code)}`, { replace: true });
+      } else {
+        navigate('/', { replace: true });
+      }
+    }).catch(() => {
+      if (active) navigate('/', { replace: true });
+    });
+    return () => { active = false; };
+  }, [code, location.pathname, navigate]);
+
+  return (
+    <div className="min-h-[50vh] flex flex-col items-center justify-center gap-3">
+      <Spinner />
+      <p style={{ color: 'var(--p-muted, #64748b)', fontSize: 13, fontWeight: 500 }}>
+        Loading restaurant website...
+      </p>
+    </div>
+  );
+}
+
+function RestaurantUrlSync() {
+  const location = useLocation();
+  useEffect(() => {
+    const portalCtx = getPortalContext();
+    const r = portalCtx.restaurantParam;
+    if (r) {
+      api.getRestaurant(r).then(rest => {
+        if (rest?.restaurantId) {
+          setActiveRestaurantId(rest.restaurantId);
+        }
+      }).catch(() => {});
+    }
+  }, [location.search, location.pathname]);
+  return null;
+}
+
+function RootRouteHandler({ onOpenCart }) {
+  const portalCtx = getPortalContext();
+
+  if (portalCtx.mode === PORTAL_MODES.STAFF_POS) {
+    return <Navigate to="/admin" replace />;
+  }
+
+  return <HomePage onOpenCart={onOpenCart} />;
+}
+
 function MainApp() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const location = useLocation();
-  const isStaffLogin = location.pathname === '/pos/login' || location.pathname === '/staff/login';
-  const isWorkspace = /^\/(pos|kitchen|waiter|receptionist|admin)(\/|$)/.test(location.pathname);
-  const isQrMenu = location.pathname.startsWith('/qr/');
-  const isPublicWebsite = !isStaffLogin && !isWorkspace && !isQrMenu;
+  const isPublicWebsite = isCustomerWebsiteView(location.pathname, location.search);
 
   return (
     <div className={`min-h-screen flex flex-col font-sans ${isPublicWebsite ? 'bg-slate-50 website-shell' : 'bg-[#f4f7fb] pos-portal-shell'}`}>
+      {/* 0. Outlet URL Sync */}
+      <RestaurantUrlSync />
+
       {/* 1. Global Website Navbar (Public Website Only) */}
       {isPublicWebsite && <Navbar onOpenCart={() => setIsCartOpen(true)} />}
 
@@ -174,9 +240,15 @@ function MainApp() {
           <Route path="/login" element={<CustomerLoginPage />} />
           <Route path="/pos/login" element={<LoginPage />} />
           <Route path="/staff/login" element={<Navigate to="/pos/login" replace />} />
+          <Route path="/staff" element={<Navigate to="/pos/login" replace />} />
+
+          {/* Restaurant-specific Direct Website Routes */}
+          <Route path="/r/:code/*" element={<RestaurantRouteHandler />} />
+          <Route path="/r/:code" element={<RestaurantRouteHandler />} />
 
           {/* Public Website Routes (Part 5) */}
-          <Route path="/" element={<HomePage onOpenCart={() => setIsCartOpen(true)} />} />
+          <Route path="/" element={<RootRouteHandler onOpenCart={() => setIsCartOpen(true)} />} />
+          <Route path="/home" element={<HomePage onOpenCart={() => setIsCartOpen(true)} />} />
           <Route path="/menu" element={<PublicMenuPage onOpenCart={() => setIsCartOpen(true)} />} />
           <Route path="/delivery" element={<DeliveryPage />} />
           <Route path="/takeaway" element={<TakeawayPage />} />
@@ -237,6 +309,9 @@ function MainApp() {
               </RoleRoute>
             }
           />
+          <Route path="/admin-panel" element={<Navigate to="/admin" replace />} />
+          <Route path="/admin-dashboard" element={<Navigate to="/admin" replace />} />
+          <Route path="/adminpanel" element={<Navigate to="/admin" replace />} />
 
           {/* Smart Portal & Dashboard Route Redirectors */}
           <Route path="/portal" element={<SmartPortalRedirect />} />
