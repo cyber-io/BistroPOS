@@ -1,0 +1,1 @@
+import{j as r}from"./index-DlATAskv.js";import"./vendor-react-bixv3g_P.js";import{C as o}from"./CheckoutPage-DPgOIKQG.js";import"./vendor-icons-BhmAga_o.js";import"./browser-CjSdxGTc.js";function s(){return r.jsx(o,{source:"DELIVERY"})}export{s as default};

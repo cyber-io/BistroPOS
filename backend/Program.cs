@@ -20,7 +20,10 @@ if (builder.Environment.IsDevelopment())
 {
     builder.Configuration.AddJsonFile("appsettings.Development.local.json", optional: true, reloadOnChange: true);
 }
-if (string.IsNullOrEmpty(builder.Configuration["urls"])) builder.WebHost.UseUrls("http://127.0.0.1:5050");
+if (builder.Environment.IsDevelopment() && string.IsNullOrEmpty(builder.Configuration["urls"]))
+{
+    builder.WebHost.UseUrls("http://127.0.0.1:5050");
+}
 
 // 1. Strongly Typed Configuration Options
 builder.Services.Configure<SupabaseOptions>(builder.Configuration.GetSection(SupabaseOptions.SectionName));
@@ -215,6 +218,8 @@ if (!app.Environment.IsDevelopment())
 {
     app.UseHsts();
 }
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseMiddleware<MemoryRateLimitingMiddleware>();
 
@@ -237,6 +242,7 @@ app.MapGet("/api/health", async (RestaurantDbContext db) => {
 });
 app.MapControllers();
 app.MapHub<NotificationHub>("/hubs/notifications");
+app.MapFallbackToFile("index.html");
 
 // Ensure PostgreSQL schema migrations & tables_status_check allows CLEANING status
 try

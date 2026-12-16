@@ -1,0 +1,1 @@
+import{j as o}from"./index-DlATAskv.js";import"./vendor-react-bixv3g_P.js";import{C as r}from"./CheckoutPage-DPgOIKQG.js";import"./vendor-icons-BhmAga_o.js";import"./browser-CjSdxGTc.js";function p(){return o.jsx(r,{source:"TAKEAWAY"})}export{p as default};
